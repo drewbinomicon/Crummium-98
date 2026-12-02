@@ -1,0 +1,8 @@
+/*
+ * Crummium 98 Browser Resource Script
+ * Embeds the 2-ants-and-cookie app icon (ID 101) and Start Page pixel-art banner (ID 102).
+ * Compiles with MSVC rc.exe, LLVM llvm-rc, or MinGW-w64 windres.
+ */
+
+101 ICON   "crummium98.ico"
+102 RCDATA "crummium98_ants_cookie.jpg"

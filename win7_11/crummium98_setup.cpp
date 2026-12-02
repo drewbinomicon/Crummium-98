@@ -117,6 +117,138 @@ static std::wstring GetSpecialDir(int csidl) {
     return L"";
 }
 
+static const wchar_t* UNINSTALL_REG_SUBKEY =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Crummium98";
+
+static void SetRegSz(HKEY hKey, const wchar_t* name, const std::wstring& val) {
+    RegSetValueExW(hKey, name, 0, REG_SZ,
+                   (const BYTE*)val.c_str(),
+                   (DWORD)((val.size() + 1) * sizeof(wchar_t)));
+}
+
+static void SetRegDword(HKEY hKey, const wchar_t* name, DWORD val) {
+    RegSetValueExW(hKey, name, 0, REG_DWORD, (const BYTE*)&val, sizeof(DWORD));
+}
+
+static void RegisterAddRemovePrograms(const std::wstring& installDir,
+                                      const std::wstring& uninstallExe,
+                                      const std::wstring& iconTarget) {
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, UNINSTALL_REG_SUBKEY, 0, nullptr,
+                        REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    SetRegSz(hKey, L"DisplayName",          L"Crummium 98: The Crummiest Browser Ever Made!");
+    SetRegSz(hKey, L"DisplayVersion",       L"1.0.0");
+    SetRegSz(hKey, L"Publisher",            L"Andrew D. Harris with the help of Gemini! (GNU GPL v3.0)");
+    SetRegSz(hKey, L"DisplayIcon",          iconTarget + L",0");
+    SetRegSz(hKey, L"InstallLocation",      installDir);
+    SetRegSz(hKey, L"UninstallString",      L"\"" + uninstallExe + L"\" --uninstall");
+    SetRegSz(hKey, L"QuietUninstallString", L"\"" + uninstallExe + L"\" --uninstall --quiet");
+    SetRegDword(hKey, L"NoModify",      1);
+    SetRegDword(hKey, L"NoRepair",      1);
+    SetRegDword(hKey, L"EstimatedSize", 1024);
+    RegCloseKey(hKey);
+}
+
+static void DeleteDirectoryRecursive(const std::wstring& path) {
+    if (path.size() < 4) return; /* Safety guard against root paths */
+    std::wstring dblNull = path;
+    dblNull.push_back(L'\0');
+    dblNull.push_back(L'\0');
+
+    SHFILEOPSTRUCTW op = {};
+    op.wFunc  = FO_DELETE;
+    op.pFrom  = dblNull.c_str();
+    op.fFlags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI;
+    SHFileOperationW(&op);
+}
+
+static int RunUninstaller(bool quiet) {
+    /* Locate install folder from registry or fallback to folder of uninstall.exe */
+    std::wstring installDir;
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, UNINSTALL_REG_SUBKEY, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        wchar_t buf[MAX_PATH] = { 0 };
+        DWORD cb = sizeof(buf);
+        DWORD type = 0;
+        if (RegQueryValueExW(hKey, L"InstallLocation", nullptr, &type, (LPBYTE)buf, &cb) == ERROR_SUCCESS &&
+            type == REG_SZ && buf[0]) {
+            installDir = buf;
+        }
+        RegCloseKey(hKey);
+    }
+
+    wchar_t selfExe[MAX_PATH] = { 0 };
+    GetModuleFileNameW(nullptr, selfExe, MAX_PATH);
+    if (installDir.empty()) {
+        installDir = selfExe;
+        size_t pos = installDir.find_last_of(L"\\/");
+        if (pos != std::wstring::npos) installDir.resize(pos);
+    }
+
+    if (!quiet) {
+        std::wstring prompt =
+            L"Are you sure you want to completely uninstall Crummium 98?\n\n"
+            L"Folder to remove:\n" + installDir + L"\n\n"
+            L"All Crummium 98 files, shortcuts, and Add or Remove Programs entries will be deleted.";
+        if (MessageBoxW(nullptr, prompt.c_str(), L"Uninstall Crummium 98",
+                        MB_YESNO | MB_ICONQUESTION) != IDYES) {
+            return 0;
+        }
+    }
+
+    /* 1. Remove Desktop, Start Menu, and Startup shortcuts */
+    std::wstring desktop = GetSpecialDir(CSIDL_DESKTOPDIRECTORY);
+    if (!desktop.empty()) {
+        DeleteFileW((desktop + L"\\Crummium 98.lnk").c_str());
+        DeleteFileW((desktop + L"\\Crummium Win98 SE Server.lnk").c_str());
+    }
+    std::wstring startMenu = GetSpecialDir(CSIDL_PROGRAMS);
+    if (!startMenu.empty()) {
+        DeleteDirectoryRecursive(startMenu + L"\\Crummium 98");
+    }
+    std::wstring startup = GetSpecialDir(CSIDL_STARTUP);
+    if (!startup.empty()) {
+        DeleteFileW((startup + L"\\Crummium Win98 SE Server.lnk").c_str());
+    }
+
+    /* 2. Remove installed files and WebView2 profile cache */
+    if (installDir.size() >= 4) {
+        DeleteFileW((installDir + L"\\crummium98.exe").c_str());
+        DeleteFileW((installDir + L"\\start_win98_server.bat").c_str());
+        DeleteFileW((installDir + L"\\README.md").c_str());
+        DeleteFileW((installDir + L"\\LICENSE.txt").c_str());
+        DeleteFileW((installDir + L"\\links.ini").c_str());
+        DeleteDirectoryRecursive(installDir + L"\\profile");
+    }
+
+    /* 3. Remove Windows Add or Remove Programs registry entry */
+    RegDeleteKeyW(HKEY_CURRENT_USER, UNINSTALL_REG_SUBKEY);
+
+    /* 4. Schedule self-deletion of uninstall.exe and empty install folder after exit */
+    std::wstring uninstExe = installDir + L"\\uninstall.exe";
+    std::wstring cmd =
+        L"cmd.exe /c \"ping 127.0.0.1 -n 3 >nul & del /f /q \"" + uninstExe +
+        L"\" & rmdir \"" + installDir + L"\"\"";
+    STARTUPINFOW si = { sizeof(si) };
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                       nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+
+    if (!quiet) {
+        MessageBoxW(nullptr,
+            L"Crummium 98 has been completely uninstalled.",
+            L"Crummium 98 Uninstalled", MB_OK | MB_ICONINFORMATION);
+    }
+    return 0;
+}
+
 static void SyncCheckboxStates() {
     bool browserOn = (SendMessageW(g_hChkBrowser, BM_GETCHECK, 0, 0) == BST_CHECKED);
     bool serverOn  = (SendMessageW(g_hChkServer,  BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -182,9 +314,16 @@ static void RunInstallation(HWND hwnd) {
         ExtractResourceOrSibling(hInst, IDR_SERVER_BAT, L"start_win98_server.bat", serverBat);
     }
 
-    SetStatus(L"Writing README and GNU GPL v3.0 LICENSE...", 65);
+    SetStatus(L"Writing README, GNU GPL v3.0 LICENSE, and Uninstaller...", 65);
     ExtractResourceOrSibling(hInst, IDR_README_MD,   L"README_WIN7_11.md", installDir + L"\\README.md");
     ExtractResourceOrSibling(hInst, IDR_LICENSE_TXT, L"LICENSE",           installDir + L"\\LICENSE.txt");
+
+    /* Copy self as uninstall.exe and register in Windows Add or Remove Programs */
+    wchar_t selfExe[MAX_PATH] = { 0 };
+    GetModuleFileNameW(nullptr, selfExe, MAX_PATH);
+    std::wstring uninstallExe = installDir + L"\\uninstall.exe";
+    CopyFileW(selfExe, uninstallExe.c_str(), FALSE);
+    RegisterAddRemovePrograms(installDir, uninstallExe, wantBrowser ? browserExe : uninstallExe);
 
     if (wantShortcuts) {
         SetStatus(L"Creating Desktop and Start Menu shortcuts...", 80);
@@ -212,6 +351,8 @@ static void RunInstallation(HWND hwnd) {
             CreateShortcut(startMenu + L"\\Start Win98 SE Companion Server.lnk", serverBat, L"", installDir,
                            L"Start Win98 SE Companion Server on this PC");
         }
+        CreateShortcut(startMenu + L"\\Uninstall Crummium 98.lnk", uninstallExe, L"--uninstall", installDir,
+                       L"Uninstall Crummium 98 from this computer");
     }
 
     if (wantAutostart) {
@@ -367,14 +508,24 @@ static LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    if (lpCmdLine && wcsstr(lpCmdLine, L"--uninstall") != nullptr) {
+        bool quiet = (wcsstr(lpCmdLine, L"--quiet") != nullptr);
+        int code = RunUninstaller(quiet);
+        CoUninitialize();
+        return code;
+    }
+
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_PROGRESS_CLASS };
     InitCommonControlsEx(&icc);
 
     WNDCLASSEXW wc = { sizeof(wc) };
     wc.lpfnWndProc   = SetupWndProc;
     wc.hInstance     = hInst;
+    wc.hIcon         = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+    wc.hIconSm       = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_3DFACE + 1);
     wc.lpszClassName = L"Crummium98SetupWizard";

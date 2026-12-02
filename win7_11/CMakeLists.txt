@@ -9,6 +9,7 @@ add_compile_definitions(WINVER=0x0601 _WIN32_WINNT=0x0601 UNICODE _UNICODE)
 
 add_executable(crummium98 WIN32
     crummium98_win7_11.cpp
+    crummium98.rc
     win98_chrome.h
 )
 

@@ -5,7 +5,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import express, { type Request, type Response } from 'express';
-import { LEGACY_WIN98_SOURCE_FILES, WIN7_11_SOURCE_FILES } from './src/data/nativeSourceKit.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -697,7 +696,10 @@ async function collectDirFilesForZip(
     if (dirent.isDirectory()) {
       await collectDirFilesForZip(fullPath, zipPath, out);
     } else if (dirent.isFile()) {
-      const data = await fs.readFile(fullPath);
+      let data = await fs.readFile(fullPath);
+      if (dirent.name.toLowerCase().endsWith('.bat')) {
+        data = Buffer.from(data.toString('utf8').replace(/\r?\n/g, '\r\n'), 'utf8');
+      }
       out.push({ name: zipPath, data });
     }
   }
@@ -721,29 +723,29 @@ async function createApp() {
       const entries: ZipEntryInput[] = [];
       const rootFolder = 'Crummium98';
 
-      const toBuf = (filename: string, text: string) => {
-        const normalized = filename.endsWith('.bat') ? text.replace(/\r?\n/g, '\r\n') : text;
-        return Buffer.from(normalized, 'utf8');
-      };
-
       if (kit === 'full' || kit === 'win7-11') {
-        for (const f of WIN7_11_SOURCE_FILES) {
-          entries.push({ name: `${rootFolder}/${f.path}`, data: toBuf(f.filename, f.content) });
+        await collectDirFilesForZip(
+          path.join(__dirname, 'win7_11'),
+          `${rootFolder}/win7_11`,
+          entries
+        );
+        try {
+          const launcherText = await fs.readFile(path.join(__dirname, 'build_win7_11.bat'), 'utf8');
+          entries.push({
+            name: `${rootFolder}/build_win7_11.bat`,
+            data: Buffer.from(launcherText.replace(/\r?\n/g, '\r\n'), 'utf8'),
+          });
+        } catch {
+          // Optional root launcher
         }
-        const rootLauncher = [
-          '@echo off',
-          'REM Convenience launcher: forwards to win7_11\\build_win7_11.bat',
-          'cd /d "%~dp0win7_11"',
-          'call build_win7_11.bat %*',
-          '',
-        ].join('\r\n');
-        entries.push({ name: `${rootFolder}/build_win7_11.bat`, data: Buffer.from(rootLauncher, 'utf8') });
       }
 
       if (kit === 'full' || kit === 'legacy98') {
-        for (const f of LEGACY_WIN98_SOURCE_FILES) {
-          entries.push({ name: `${rootFolder}/${f.path}`, data: toBuf(f.filename, f.content) });
-        }
+        await collectDirFilesForZip(
+          path.join(__dirname, 'legacy_win98'),
+          `${rootFolder}/legacy_win98`,
+          entries
+        );
       }
 
       // Include root README.md, LICENSE, and pixel-art graphic
@@ -790,8 +792,18 @@ async function createApp() {
             `${rootFolder}/companion_server/src`,
             entries
           );
+          await collectDirFilesForZip(
+            path.join(__dirname, 'win7_11'),
+            `${rootFolder}/companion_server/win7_11`,
+            entries
+          );
+          await collectDirFilesForZip(
+            path.join(__dirname, 'legacy_win98'),
+            `${rootFolder}/companion_server/legacy_win98`,
+            entries
+          );
         } catch {
-          // Skip if src missing
+          // Skip if dir missing
         }
       }
 

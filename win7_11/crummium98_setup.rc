@@ -1,8 +1,9 @@
 /*
- * Crummium 98 Setup Resource Script (Win32 RCDATA payload)
+ * Crummium 98 Setup Resource Script (Win32 Icon + RCDATA payload)
  * Compiles with MSVC rc.exe, LLVM llvm-rc, or MinGW-w64 windres.
  */
 
+101  ICON   "crummium98.ico"
 1001 RCDATA "crummium98.exe"
 1002 RCDATA "start_win98_server.bat"
 1003 RCDATA "README_WIN7_11.md"
