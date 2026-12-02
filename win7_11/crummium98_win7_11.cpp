@@ -14,12 +14,15 @@
  */
 
 #define WIN32_LEAN_AND_MEAN
+#define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
+#include <objbase.h>
 #include <commctrl.h>
 #include <wrl.h>
 #include <string>
 #include <stdio.h>
 #include "WebView2.h"
+#include "WebView2EnvironmentOptions.h"
 #include "win98_chrome.h"
 
 using Microsoft::WRL::Callback;
@@ -175,7 +178,10 @@ static void InitStrippedWebEngine(HWND hwnd) {
     if (!g_gpuEnabled) {
         args += L" --disable-gpu --disable-gpu-compositing";
     }
-    options->put_AdditionalBrowserArguments(args.c_str());
+    ComPtr<ICoreWebView2EnvironmentOptions> envOptions;
+    if (options && SUCCEEDED(options.As(&envOptions)) && envOptions) {
+        envOptions->put_AdditionalBrowserArguments(args.c_str());
+    }
 
     /*
      * Windows 7 SP1 / 8.1 Support:
@@ -196,7 +202,7 @@ static void InitStrippedWebEngine(HWND hwnd) {
     CreateCoreWebView2EnvironmentWithOptions(
         runtimeDir,
         profilePath.c_str(),
-        options.Get(),
+        envOptions.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [hwnd](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
                 if (FAILED(hr) || !env) {

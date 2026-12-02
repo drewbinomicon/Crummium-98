@@ -46,12 +46,12 @@ Crummium 98 is an ultra-lightweight web browser wrapped in authentic **Windows 9
    ```
    Or compile manually from `win7_11\` with `cl.exe`:
    ```bat
-   cl /nologo /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE ^
+   cl /nologo /std:c++17 /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS ^
       /I "..\webview2\build\native\include" ^
       crummium98_win7_11.cpp ^
       /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS,6.01 ^
       "..\webview2\build\native\x64\WebView2LoaderStatic.lib" ^
-      user32.lib gdi32.lib comctl32.lib ole32.lib psapi.lib advapi32.lib ^
+      user32.lib gdi32.lib comctl32.lib ole32.lib oleaut32.lib shell32.lib shlwapi.lib version.lib uuid.lib psapi.lib advapi32.lib ^
       /OUT:crummium98.exe
    ```
 5. Or build from `win7_11\` via **CMake**:

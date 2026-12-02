@@ -12,6 +12,7 @@
 #include <tlhelp32.h>
 #include <vector>
 #include <unordered_set>
+#include <utility>
 
 typedef HRESULT (WINAPI *PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
 typedef HRESULT (WINAPI *PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);

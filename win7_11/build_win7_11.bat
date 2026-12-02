@@ -22,11 +22,11 @@ set "WV2_LIB=%WV2_ROOT%\build\native\x64\WebView2LoaderStatic.lib"
 
 echo Using WebView2 SDK from: %WV2_ROOT%
 echo [1/3] Compiling crummium98.exe (SUBSYSTEM:WINDOWS,6.01)...
-cl /nologo /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE ^
+cl /nologo /std:c++17 /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS ^
    /I "%WV2_INC%" ^
    crummium98_win7_11.cpp ^
    /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS,6.01 ^
-   "%WV2_LIB%" user32.lib gdi32.lib comctl32.lib ole32.lib psapi.lib advapi32.lib ^
+   "%WV2_LIB%" user32.lib gdi32.lib comctl32.lib ole32.lib oleaut32.lib shell32.lib shlwapi.lib version.lib uuid.lib psapi.lib advapi32.lib ^
    /OUT:crummium98.exe
 
 if %errorlevel% neq 0 (
@@ -42,7 +42,7 @@ if %errorlevel% neq 0 (
 )
 
 echo [3/3] Compiling standalone Win32 installer Crummium98Setup.exe...
-cl /nologo /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE ^
+cl /nologo /std:c++17 /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS ^
    crummium98_setup.cpp crummium98_setup.res ^
    /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS,6.01 ^
    user32.lib gdi32.lib comctl32.lib ole32.lib shell32.lib uuid.lib psapi.lib advapi32.lib ^

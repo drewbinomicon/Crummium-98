@@ -206,12 +206,15 @@ export const WIN7_11_SOURCE_FILES: NativeSourceFile[] = [
  */
 
 #define WIN32_LEAN_AND_MEAN
+#define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
+#include <objbase.h>
 #include <commctrl.h>
 #include <wrl.h>
 #include <string>
 #include <stdio.h>
 #include "WebView2.h"
+#include "WebView2EnvironmentOptions.h"
 #include "win98_chrome.h"
 
 using Microsoft::WRL::Callback;
@@ -367,7 +370,10 @@ static void InitStrippedWebEngine(HWND hwnd) {
     if (!g_gpuEnabled) {
         args += L" --disable-gpu --disable-gpu-compositing";
     }
-    options->put_AdditionalBrowserArguments(args.c_str());
+    ComPtr<ICoreWebView2EnvironmentOptions> envOptions;
+    if (options && SUCCEEDED(options.As(&envOptions)) && envOptions) {
+        envOptions->put_AdditionalBrowserArguments(args.c_str());
+    }
 
     /*
      * Windows 7 SP1 / 8.1 Support:
@@ -388,7 +394,7 @@ static void InitStrippedWebEngine(HWND hwnd) {
     CreateCoreWebView2EnvironmentWithOptions(
         runtimeDir,
         profilePath.c_str(),
-        options.Get(),
+        envOptions.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [hwnd](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
                 if (FAILED(hr) || !env) {
@@ -615,6 +621,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
 #include <tlhelp32.h>
 #include <vector>
 #include <unordered_set>
+#include <utility>
 
 typedef HRESULT (WINAPI *PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
 typedef HRESULT (WINAPI *PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
@@ -1275,11 +1282,11 @@ set "WV2_LIB=%WV2_ROOT%\\build\\native\\x64\\WebView2LoaderStatic.lib"
 
 echo Using WebView2 SDK from: %WV2_ROOT%
 echo [1/3] Compiling crummium98.exe (SUBSYSTEM:WINDOWS,6.01)...
-cl /nologo /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE ^
+cl /nologo /std:c++17 /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS ^
    /I "%WV2_INC%" ^
    crummium98_win7_11.cpp ^
    /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS,6.01 ^
-   "%WV2_LIB%" user32.lib gdi32.lib comctl32.lib ole32.lib psapi.lib advapi32.lib ^
+   "%WV2_LIB%" user32.lib gdi32.lib comctl32.lib ole32.lib oleaut32.lib shell32.lib shlwapi.lib version.lib uuid.lib psapi.lib advapi32.lib ^
    /OUT:crummium98.exe
 
 if %errorlevel% neq 0 (
@@ -1295,7 +1302,7 @@ if %errorlevel% neq 0 (
 )
 
 echo [3/3] Compiling standalone Win32 installer Crummium98Setup.exe...
-cl /nologo /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE ^
+cl /nologo /std:c++17 /O1 /Os /GL /MT /EHsc /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS ^
    crummium98_setup.cpp crummium98_setup.res ^
    /link /LTCG /OPT:REF /OPT:ICF /SUBSYSTEM:WINDOWS,6.01 ^
    user32.lib gdi32.lib comctl32.lib ole32.lib shell32.lib uuid.lib psapi.lib advapi32.lib ^
@@ -1344,7 +1351,7 @@ set(WEBVIEW2_SDK_DIR "\${CMAKE_SOURCE_DIR}/webview2" CACHE PATH "WebView2 SDK ro
 target_include_directories(crummium98 PRIVATE "\${WEBVIEW2_SDK_DIR}/build/native/include")
 target_link_libraries(crummium98 PRIVATE
     "\${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2LoaderStatic.lib"
-    user32 gdi32 comctl32 ole32 psapi advapi32
+    user32 gdi32 comctl32 ole32 oleaut32 shell32 shlwapi version uuid psapi advapi32
 )
 
 # Standalone Pure Win32 C++ Setup Wizard (Crummium98Setup.exe)
