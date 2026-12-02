@@ -1,6 +1,6 @@
 /*
  * Crummium 98: The Crummiest Browser Ever Made!
- * Ultra-Light Edition for Windows 7 SP1 through Windows 11
+ * Ultra-Light Tabbed Edition for Windows 7 SP1 through Windows 11
  * File: win7_11/crummium98_win7_11.cpp
  * License: GNU GPL v3.0 (GPL-3.0-or-later)
  * Copyright (C) 2026 Andrew D. Harris <andrew2325@gmail.com> with the help of Gemini!
@@ -8,14 +8,19 @@
  * Features:
  *   - Authentic Windows 98 Menu Bar (File, Edit, View, Favorites, Tools, Help)
  *   - Classic Windows 98 Graphical Icon Toolbar (Back, Forward, Stop, Refresh, Home, Favorites, GPU, Sleep)
+ *   - Classic Windows 98 Tab Bar with Automatic Background-Tab Sleeping (zero-bloat RAM saver)
+ *   - Smart Audio Guard: background tabs playing audio (Twitch/YouTube) stay awake automatically
  *   - Embedded 2-Ants & Cookie Crumbs App Icon (crummium98.ico) + Start Page Pixel-Art Graphic
  *   - Editable Links Bar under the Address Bar (persisted in links.ini)
- *   - Full modern web rendering (YouTube, Facebook, Fox News, etc.) via low-RAM WebView2
+ *   - Full modern web rendering (YouTube, Twitch, Facebook, Fox News, etc.) via single shared WebView2 core
  *   - Live Hardware GPU toggle (--enable-gpu), Sleep RAM suspension, and OS RAM monitor
  *
  * Build: See build_win7_11.bat or CMakeLists.txt
  */
 
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
@@ -24,8 +29,10 @@
 #include <shellapi.h>
 #include <wrl.h>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
+#include <stdint.h>
 #include <stdio.h>
 #include "WebView2.h"
 #include "WebView2EnvironmentOptions.h"
@@ -35,71 +42,104 @@ using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 
 /* Embedded Win32 resource IDs (crummium98.rc) */
-#define IDI_APP_ICON       101
-#define IDR_ANTS_JPG       102
+#define IDI_APP_ICON        101
+#define IDR_ANTS_JPG        102
 
 /* Toolbar & control IDs */
-#define IDC_BTN_BACK       101
-#define IDC_BTN_FWD        102
-#define IDC_BTN_STOP       103
-#define IDC_BTN_RELOAD     104
-#define IDC_BTN_HOME       105
-#define IDC_BTN_FAV        106
-#define IDC_BTN_GPU        107
-#define IDC_BTN_SUSPEND    108
-#define IDC_LBL_ADDR       109
-#define IDC_EDIT_URL       110
-#define IDC_BTN_GO         111
-#define IDC_STATUS         112
-#define IDC_LBL_LINKS      113
-#define IDC_BTN_ADD_LINK   114
-#define IDC_BTN_EDIT_LINKS 115
-#define IDC_LINK_BASE      1200
+#define IDC_BTN_BACK        101
+#define IDC_BTN_FWD         102
+#define IDC_BTN_STOP        103
+#define IDC_BTN_RELOAD      104
+#define IDC_BTN_HOME        105
+#define IDC_BTN_FAV         106
+#define IDC_BTN_GPU         107
+#define IDC_BTN_SUSPEND     108
+#define IDC_LBL_ADDR        109
+#define IDC_EDIT_URL        110
+#define IDC_BTN_GO          111
+#define IDC_STATUS          112
+#define IDC_LBL_LINKS       113
+#define IDC_BTN_ADD_LINK    114
+#define IDC_BTN_EDIT_LINKS  115
+#define IDC_LINK_BASE       1200
 
 /* Classic Win98 Menu Bar Command IDs */
-#define IDM_FILE_OPEN_LOC  2001
-#define IDM_FILE_NEW_WIN   2002
-#define IDM_FILE_PRINT     2003
-#define IDM_FILE_EXIT      2004
+#define IDM_FILE_NEW_TAB    2000
+#define IDM_FILE_CLOSE_TAB  2005
+#define IDM_FILE_NEXT_TAB   2006
+#define IDM_FILE_PREV_TAB   2007
+#define IDM_FILE_OPEN_LOC   2001
+#define IDM_FILE_NEW_WIN    2002
+#define IDM_FILE_PRINT      2003
+#define IDM_FILE_EXIT       2004
 
-#define IDM_EDIT_CUT       2101
-#define IDM_EDIT_COPY      2102
-#define IDM_EDIT_PASTE     2103
-#define IDM_EDIT_SELECTALL 2104
+#define IDM_EDIT_CUT        2101
+#define IDM_EDIT_COPY       2102
+#define IDM_EDIT_PASTE      2103
+#define IDM_EDIT_SELECTALL  2104
 
-#define IDM_VIEW_BACK      2201
-#define IDM_VIEW_FWD       2202
-#define IDM_VIEW_REFRESH   2203
-#define IDM_VIEW_STOP      2204
-#define IDM_VIEW_STDBAR    2205
-#define IDM_VIEW_LINKSBAR  2206
-#define IDM_VIEW_STATUSBAR 2207
-#define IDM_VIEW_BAREGUI   2208
-#define IDM_VIEW_ZOOMIN    2209
-#define IDM_VIEW_ZOOMOUT   2210
-#define IDM_VIEW_ZOOMRESET 2211
-#define IDM_VIEW_SOURCE    2212
+#define IDM_VIEW_BACK       2201
+#define IDM_VIEW_FWD        2202
+#define IDM_VIEW_REFRESH    2203
+#define IDM_VIEW_STOP       2204
+#define IDM_VIEW_STDBAR     2205
+#define IDM_VIEW_LINKSBAR   2206
+#define IDM_VIEW_STATUSBAR  2207
+#define IDM_VIEW_BAREGUI    2208
+#define IDM_VIEW_ZOOMIN     2209
+#define IDM_VIEW_ZOOMOUT    2210
+#define IDM_VIEW_ZOOMRESET  2211
+#define IDM_VIEW_SOURCE     2212
 
-#define IDM_FAV_ADD        2301
-#define IDM_FAV_EDIT_FILE  2302
-#define IDM_FAV_RELOAD     2303
-#define IDM_FAV_BASE       2400
+#define IDM_FAV_ADD         2301
+#define IDM_FAV_EDIT_FILE   2302
+#define IDM_FAV_RELOAD      2303
+#define IDM_FAV_BASE        2400
 
-#define IDM_TOOLS_GPU      2501
-#define IDM_TOOLS_SUSPEND  2502
-#define IDM_TOOLS_TRIMRAM  2503
-#define IDM_TOOLS_PREFS    2504
+#define IDM_TOOLS_GPU       2501
+#define IDM_TOOLS_SUSPEND   2502
+#define IDM_TOOLS_AUTOSLEEP 2505
+#define IDM_TOOLS_SLEEPBG   2506
+#define IDM_TOOLS_TRIMRAM   2503
+#define IDM_TOOLS_PREFS     2504
 
-#define IDM_HELP_START     2601
-#define IDM_HELP_WIN98SRV  2602
-#define IDM_HELP_LICENSE   2603
-#define IDM_HELP_ABOUT     2604
+#define IDM_HELP_START      2601
+#define IDM_HELP_WIN98SRV   2602
+#define IDM_HELP_LICENSE    2603
+#define IDM_HELP_ABOUT      2604
 
-#define IDT_RAM_POLL       301
+#define IDT_RAM_POLL        301
+
+static const int       STD_BAR_H           = 38;
+static const int       ADDR_H              = 24;
+static const int       LINKS_H             = 22;
+static const int       TAB_BAR_H           = 25;
+static const int       STATUS_H            = 19;
+static const int       MAX_TABS            = 24;
+static const ULONGLONG AUTO_SLEEP_DELAY_MS = 10000ULL; /* Auto-sleep silent background tabs after 10s */
 
 struct LinkEntry {
     std::wstring label;
     std::wstring url;
+};
+
+struct BrowserTab {
+    uint64_t id = 0;
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2>           webview;
+    std::wstring title          = L"Crummium 98 Start";
+    std::wstring url            = L"about:home";
+    std::wstring pendingUrl     = L"about:home";
+    bool         isSuspended    = false;
+    bool         suspendPending = false;
+    bool         isPlayingAudio = false;
+    double       zoomFactor     = 1.0;
+    ULONGLONG    lastActiveTick = 0;
+};
+
+struct TabVisualRect {
+    RECT tabRc;
+    RECT closeRc;
 };
 
 static HWND  g_hMain      = nullptr;
@@ -119,30 +159,41 @@ static HWND  g_hAddLink   = nullptr;
 static HWND  g_hEditLinks = nullptr;
 static HWND  g_hStatus    = nullptr;
 static HFONT g_hFont      = nullptr;
+static HFONT g_hBoldFont  = nullptr;
 static HMENU g_hMenu      = nullptr;
 static HMENU g_hViewMenu  = nullptr;
 static HMENU g_hFavMenu   = nullptr;
 static HMENU g_hToolsMenu = nullptr;
 static HICON g_hAppIconSm = nullptr;
 
-static std::vector<LinkEntry> g_links;
-static std::vector<HWND>      g_linkButtons;
+static std::vector<LinkEntry>                   g_links;
+static std::vector<HWND>                        g_linkButtons;
+static std::vector<std::unique_ptr<BrowserTab>> g_tabs;
+static int      g_activeTab  = -1;
+static uint64_t g_nextTabId  = 0;
 
 static ComPtr<ICoreWebView2Environment> g_env;
-static ComPtr<ICoreWebView2Controller>  g_controller;
-static ComPtr<ICoreWebView2>            g_webview;
-static UINT32 g_wv2RootPid   = 0;
-static bool   g_isSuspended  = false;
-static bool   g_gpuEnabled   = false;
-static bool   g_showStdBar   = true;
-static bool   g_showLinksBar = true;
-static bool   g_showStatus   = true;
-static double g_zoomFactor   = 1.0;
+static UINT32 g_wv2RootPid    = 0;
+static bool   g_gpuEnabled    = false;
+static bool   g_autoSleepTabs = true;
+static bool   g_showStdBar    = true;
+static bool   g_showLinksBar  = true;
+static bool   g_showStatus    = true;
+static int    g_tabBarY       = 0;
+static int    g_webTopY       = 0;
 
-static const int STD_BAR_H = 38;
-static const int ADDR_H    = 24;
-static const int LINKS_H   = 22;
-static const int STATUS_H  = 19;
+/* Forward declarations */
+static void LayoutWindow(HWND hwnd);
+static void UpdateStatusBar(const wchar_t* msg);
+static void UpdateMenuChecks();
+static void SwitchToTab(HWND hwnd, int idx);
+static void CreateNewTab(HWND hwnd, const std::wstring& initialUrl, bool activate);
+static void CloseTab(HWND hwnd, int idx);
+static void NavigateTab(BrowserTab* tab, const wchar_t* rawUrl);
+static void ShowBuiltInStartPageForTab(BrowserTab* tab);
+static void ShowWin98ServerGuideForTab(BrowserTab* tab);
+static void SuspendTab(BrowserTab* tab, bool manualActive);
+static void ResumeTab(BrowserTab* tab, bool makeVisible);
 
 static std::wstring GetExeDir() {
     wchar_t exeDir[MAX_PATH] = { 0 };
@@ -161,6 +212,219 @@ static std::wstring TrimW(const std::wstring& s) {
     if (a == std::wstring::npos) return L"";
     size_t b = s.find_last_not_of(L" \t\r\n");
     return s.substr(a, b - a + 1);
+}
+
+static BrowserTab* GetActiveTab() {
+    if (g_activeTab >= 0 && g_activeTab < (int)g_tabs.size()) {
+        return g_tabs[g_activeTab].get();
+    }
+    return nullptr;
+}
+
+static BrowserTab* FindTabById(uint64_t id, int* outIdx = nullptr) {
+    for (size_t i = 0; i < g_tabs.size(); ++i) {
+        if (g_tabs[i]->id == id) {
+            if (outIdx) *outIdx = (int)i;
+            return g_tabs[i].get();
+        }
+    }
+    return nullptr;
+}
+
+static bool IsTabPlayingAudio(BrowserTab* tab) {
+    if (!tab || !tab->webview) return false;
+#ifdef __ICoreWebView2_8_INTERFACE_DEFINED__
+    ComPtr<ICoreWebView2_8> wv8;
+    if (SUCCEEDED(tab->webview.As(&wv8)) && wv8) {
+        BOOL playing = FALSE;
+        if (SUCCEEDED(wv8->get_IsDocumentPlayingAudio(&playing))) {
+            return playing != FALSE;
+        }
+    }
+#endif
+    return false;
+}
+
+static RECT GetWebViewportRect(HWND hwnd) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    int bottomOffset = g_showStatus ? (STATUS_H + 1) : 1;
+    RECT webRc = { 2, g_webTopY, w - 2, h - bottomOffset };
+    if (webRc.right < webRc.left) webRc.right = webRc.left;
+    if (webRc.bottom < webRc.top) webRc.bottom = webRc.top;
+    return webRc;
+}
+
+static void InvalidateTabBar(HWND hwnd) {
+    if (!hwnd) return;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    RECT bar = { 0, g_tabBarY, rc.right, g_tabBarY + TAB_BAR_H + 2 };
+    InvalidateRect(hwnd, &bar, FALSE);
+}
+
+static void SyncActiveTabChrome() {
+    BrowserTab* tab = GetActiveTab();
+    if (!tab) return;
+
+    SetWindowTextW(g_hUrl, tab->url.c_str());
+
+    std::wstring winTitle = tab->title.empty() ? L"Crummium 98" : tab->title;
+    if (winTitle.find(L"Crummium 98") == std::wstring::npos) {
+        winTitle += L" - Crummium 98";
+    }
+    SetWindowTextW(g_hMain, winTitle.c_str());
+
+    if (g_hSuspend) {
+        SetWindowTextW(g_hSuspend, tab->isSuspended ? L"Wake" : L"Sleep");
+        InvalidateRect(g_hSuspend, nullptr, TRUE);
+    }
+    UpdateMenuChecks();
+}
+
+static void ComputeTabLayout(HWND hwnd, std::vector<TabVisualRect>& outTabs, RECT& outPlusRc) {
+    outTabs.clear();
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int w = rc.right - rc.left;
+
+    int count = (int)g_tabs.size();
+    int plusW = 24;
+    int availW = w - 10 - plusW;
+    if (availW < 80) availW = 80;
+
+    int tabW = (count > 0) ? (availW / count) : 170;
+    if (tabW > 185) tabW = 185;
+    if (tabW < 74)  tabW = 74;
+
+    int x = 4;
+    for (int i = 0; i < count; ++i) {
+        bool isAct = (i == g_activeTab);
+        int top = isAct ? (g_tabBarY + 1) : (g_tabBarY + 3);
+        int bot = g_tabBarY + TAB_BAR_H - (isAct ? 0 : 1);
+
+        TabVisualRect tvr;
+        tvr.tabRc   = { x, top, x + tabW, bot };
+        tvr.closeRc = { x + tabW - 17, top + 4, x + tabW - 4, top + 17 };
+        outTabs.push_back(tvr);
+        x += tabW + 1;
+    }
+
+    int plusX = x + 2;
+    if (plusX + plusW > w - 3) plusX = w - 3 - plusW;
+    if (plusX < 4) plusX = 4;
+    outPlusRc = { plusX, g_tabBarY + 3, plusX + plusW, g_tabBarY + TAB_BAR_H - 2 };
+}
+
+static void DrawWin98TabBar(HWND hwnd, HDC hdc) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int w = rc.right - rc.left;
+
+    /* Fill tab strip background with classic Win98 gray */
+    RECT stripRc = { 0, g_tabBarY, w, g_tabBarY + TAB_BAR_H + 1 };
+    FillRect(hdc, &stripRc, GetSysColorBrush(COLOR_3DFACE));
+
+    /* Bottom horizontal 3D highlight separating tab bar from web viewport */
+    HPEN whitePen  = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+    HPEN dkGrayPen = CreatePen(PS_SOLID, 1, RGB(128, 128, 128));
+    HPEN blackPen  = CreatePen(PS_SOLID, 1, RGB(0, 0, 0));
+
+    HGDIOBJ oldPen = SelectObject(hdc, whitePen);
+    MoveToEx(hdc, 0, g_tabBarY + TAB_BAR_H - 1, nullptr);
+    LineTo(hdc, w, g_tabBarY + TAB_BAR_H - 1);
+
+    std::vector<TabVisualRect> rects;
+    RECT plusRc;
+    ComputeTabLayout(hwnd, rects, plusRc);
+
+    HBRUSH inactiveBr = CreateSolidBrush(RGB(184, 180, 172));
+    HBRUSH activeBr   = GetSysColorBrush(COLOR_3DFACE);
+    HBRUSH sleepBr    = CreateSolidBrush(RGB(172, 174, 180));
+
+    auto drawOneTab = [&](int i, bool active) {
+        const BrowserTab* tab = g_tabs[i].get();
+        const RECT& tr = rects[i].tabRc;
+        const RECT& cr = rects[i].closeRc;
+
+        HBRUSH fillBr = active ? activeBr : (tab->isSuspended ? sleepBr : inactiveBr);
+        FillRect(hdc, &tr, fillBr);
+
+        /* Left & Top white highlight bevel */
+        SelectObject(hdc, whitePen);
+        MoveToEx(hdc, tr.left, tr.bottom - 1, nullptr);
+        LineTo(hdc, tr.left, tr.top + 1);
+        LineTo(hdc, tr.left + 1, tr.top);
+        LineTo(hdc, tr.right - 2, tr.top);
+
+        /* Right dark shadow bevel */
+        SelectObject(hdc, dkGrayPen);
+        MoveToEx(hdc, tr.right - 2, tr.top + 1, nullptr);
+        LineTo(hdc, tr.right - 2, tr.bottom);
+        SelectObject(hdc, blackPen);
+        MoveToEx(hdc, tr.right - 1, tr.top + 2, nullptr);
+        LineTo(hdc, tr.right - 1, tr.bottom);
+
+        /* Active tab seamlessly erases bottom border line */
+        if (active) {
+            RECT merge = { tr.left + 1, g_tabBarY + TAB_BAR_H - 1, tr.right - 2, g_tabBarY + TAB_BAR_H + 1 };
+            FillRect(hdc, &merge, activeBr);
+        }
+
+        /* Build tab label with sleeping or audio prefix */
+        std::wstring label;
+        if (tab->isSuspended) {
+            label = L"[zZ] ";
+        } else if (!active && tab->isPlayingAudio) {
+            label = L"\x266A ";
+        }
+        label += tab->title.empty() ? L"New Tab" : tab->title;
+
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, tab->isSuspended ? RGB(72, 76, 88) : RGB(0, 0, 0));
+        HGDIOBJ oldFont = SelectObject(hdc, active ? g_hBoldFont : g_hFont);
+        RECT txtRc = { tr.left + 6, tr.top + 2, cr.left - 2, tr.bottom - 1 };
+        DrawTextW(hdc, label.c_str(), -1, &txtRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SelectObject(hdc, oldFont);
+
+        /* Crisp Win98 close 'x' box */
+        RECT closeBox = cr;
+        DrawEdge(hdc, &closeBox, EDGE_RAISED, BF_RECT);
+        HPEN xPen = CreatePen(PS_SOLID, 1, active ? RGB(0, 0, 0) : RGB(64, 64, 64));
+        SelectObject(hdc, xPen);
+        MoveToEx(hdc, cr.left + 3, cr.top + 3, nullptr);
+        LineTo(hdc, cr.right - 3, cr.bottom - 3);
+        MoveToEx(hdc, cr.right - 4, cr.top + 3, nullptr);
+        LineTo(hdc, cr.left + 2, cr.bottom - 3);
+        SelectObject(hdc, whitePen);
+        DeleteObject(xPen);
+    };
+
+    /* Draw inactive tabs first, then active tab on top */
+    for (int i = 0; i < (int)rects.size(); ++i) {
+        if (i != g_activeTab) drawOneTab(i, false);
+    }
+    if (g_activeTab >= 0 && g_activeTab < (int)rects.size()) {
+        drawOneTab(g_activeTab, true);
+    }
+
+    /* Draw classic raised '+' New Tab button */
+    FillRect(hdc, &plusRc, activeBr);
+    DrawEdge(hdc, &plusRc, EDGE_RAISED, BF_RECT);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, RGB(0, 0, 0));
+    HGDIOBJ oldF = SelectObject(hdc, g_hBoldFont);
+    DrawTextW(hdc, L"+", -1, &plusRc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, oldF);
+
+    SelectObject(hdc, oldPen);
+    DeleteObject(whitePen);
+    DeleteObject(dkGrayPen);
+    DeleteObject(blackPen);
+    DeleteObject(inactiveBr);
+    DeleteObject(sleepBr);
 }
 
 static std::wstring Base64EncodeW(const unsigned char* data, size_t len) {
@@ -203,7 +467,6 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
     };
 
     if (id == IDC_BTN_BACK) {
-        /* Classic green Win98 Back arrow */
         HPEN pen = CreatePen(PS_SOLID, 1, RGB(0, 80, 0));
         HBRUSH br = CreateSolidBrush(RGB(0, 176, 64));
         HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, br);
@@ -216,7 +479,6 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
         SelectObject(hdc, op); SelectObject(hdc, ob);
         DeleteObject(pen); DeleteObject(br);
     } else if (id == IDC_BTN_FWD) {
-        /* Classic green Win98 Forward arrow */
         HPEN pen = CreatePen(PS_SOLID, 1, RGB(0, 80, 0));
         HBRUSH br = CreateSolidBrush(RGB(0, 176, 64));
         HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, br);
@@ -229,7 +491,6 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
         SelectObject(hdc, op); SelectObject(hdc, ob);
         DeleteObject(pen); DeleteObject(br);
     } else if (id == IDC_BTN_STOP) {
-        /* Classic red Win98 Stop octagon with white X */
         HPEN pen = CreatePen(PS_SOLID, 1, RGB(128, 0, 0));
         HBRUSH br = CreateSolidBrush(RGB(216, 24, 24));
         HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, br);
@@ -248,7 +509,6 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
         SelectObject(hdc, ow);
         DeleteObject(wp);
     } else if (id == IDC_BTN_RELOAD) {
-        /* Classic blue-green Refresh circle + arrowheads */
         HPEN pen = CreatePen(PS_SOLID, 2, RGB(0, 128, 128));
         HGDIOBJ op = SelectObject(hdc, pen);
         HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
@@ -258,7 +518,6 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
         fillRectColor(x + 10, y + 2, 5, 5, RGB(0, 160, 80));
         fillRectColor(x + 1,  y + 9, 5, 5, RGB(0, 160, 80));
     } else if (id == IDC_BTN_HOME) {
-        /* Classic Win98 Home house: red roof + tan walls + blue door */
         fillRectColor(x + 3, y + 7, 10, 8, RGB(236, 220, 172));
         HPEN bp = CreatePen(PS_SOLID, 1, RGB(64, 48, 32));
         HGDIOBJ op = SelectObject(hdc, bp);
@@ -277,7 +536,6 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
 
         fillRectColor(x + 6, y + 10, 4, 5, RGB(0, 64, 160));
     } else if (id == IDC_BTN_FAV) {
-        /* Classic Win98 Gold Favorites Star */
         HPEN pen = CreatePen(PS_SOLID, 1, RGB(144, 96, 0));
         HBRUSH br = CreateSolidBrush(RGB(255, 212, 32));
         HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, br);
@@ -290,7 +548,6 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
         SelectObject(hdc, op); SelectObject(hdc, ob);
         DeleteObject(pen); DeleteObject(br);
     } else if (id == IDC_BTN_GPU) {
-        /* Classic hardware GPU microchip icon (lights bright green when GPU is ON) */
         for (int p = 3; p <= 11; p += 3) {
             fillRectColor(x + p, y + 1, 2, 2, RGB(128, 128, 128));
             fillRectColor(x + p, y + 13, 2, 2, RGB(128, 128, 128));
@@ -300,9 +557,10 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
         fillRectColor(x + 3, y + 3, 10, 10, g_gpuEnabled ? RGB(0, 160, 48) : RGB(64, 72, 80));
         fillRectColor(x + 5, y + 5, 6, 6, g_gpuEnabled ? RGB(144, 255, 144) : RGB(192, 192, 160));
     } else if (id == IDC_BTN_SUSPEND) {
-        /* Classic blue/gold crescent moon for RAM Suspend */
+        BrowserTab* act = GetActiveTab();
+        bool activeSuspended = act && act->isSuspended;
         HPEN pen = CreatePen(PS_SOLID, 1, RGB(0, 0, 128));
-        HBRUSH br = CreateSolidBrush(g_isSuspended ? RGB(255, 224, 64) : RGB(64, 96, 200));
+        HBRUSH br = CreateSolidBrush(activeSuspended ? RGB(255, 224, 64) : RGB(64, 96, 200));
         HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, br);
         Ellipse(hdc, x + 2, y + 2, x + 14, y + 14);
         SelectObject(hdc, op); SelectObject(hdc, ob);
@@ -381,6 +639,9 @@ static void LoadLinksFromDisk() {
 }
 
 static void UpdateMenuChecks() {
+    BrowserTab* act = GetActiveTab();
+    bool actSuspended = act && act->isSuspended;
+
     if (g_hViewMenu) {
         CheckMenuItem(g_hViewMenu, IDM_VIEW_STDBAR,    MF_BYCOMMAND | (g_showStdBar   ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(g_hViewMenu, IDM_VIEW_LINKSBAR,  MF_BYCOMMAND | (g_showLinksBar ? MF_CHECKED : MF_UNCHECKED));
@@ -388,8 +649,9 @@ static void UpdateMenuChecks() {
         CheckMenuItem(g_hViewMenu, IDM_VIEW_BAREGUI,   MF_BYCOMMAND | ((!g_showStdBar && !g_showLinksBar && !g_showStatus) ? MF_CHECKED : MF_UNCHECKED));
     }
     if (g_hToolsMenu) {
-        CheckMenuItem(g_hToolsMenu, IDM_TOOLS_GPU,     MF_BYCOMMAND | (g_gpuEnabled  ? MF_CHECKED : MF_UNCHECKED));
-        CheckMenuItem(g_hToolsMenu, IDM_TOOLS_SUSPEND, MF_BYCOMMAND | (g_isSuspended ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(g_hToolsMenu, IDM_TOOLS_GPU,       MF_BYCOMMAND | (g_gpuEnabled    ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(g_hToolsMenu, IDM_TOOLS_SUSPEND,   MF_BYCOMMAND | (actSuspended    ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(g_hToolsMenu, IDM_TOOLS_AUTOSLEEP, MF_BYCOMMAND | (g_autoSleepTabs ? MF_CHECKED : MF_UNCHECKED));
     }
 }
 
@@ -429,12 +691,15 @@ static void BuildMainMenuBar(HWND hwnd) {
     g_hMenu = CreateMenu();
 
     HMENU hFile = CreatePopupMenu();
-    AppendMenuW(hFile, MF_STRING, IDM_FILE_OPEN_LOC, L"Open &Location...\tCtrl+L");
-    AppendMenuW(hFile, MF_STRING, IDM_FILE_NEW_WIN,  L"&New Window");
+    AppendMenuW(hFile, MF_STRING, IDM_FILE_NEW_TAB,   L"New &Tab\tCtrl+T");
+    AppendMenuW(hFile, MF_STRING, IDM_FILE_CLOSE_TAB, L"&Close Tab\tCtrl+W");
     AppendMenuW(hFile, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hFile, MF_STRING, IDM_FILE_PRINT,    L"&Print...\tCtrl+P");
+    AppendMenuW(hFile, MF_STRING, IDM_FILE_OPEN_LOC,  L"Open &Location...\tCtrl+L");
+    AppendMenuW(hFile, MF_STRING, IDM_FILE_NEW_WIN,   L"&New Window");
     AppendMenuW(hFile, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hFile, MF_STRING, IDM_FILE_EXIT,     L"E&xit\tAlt+F4");
+    AppendMenuW(hFile, MF_STRING, IDM_FILE_PRINT,     L"&Print...\tCtrl+P");
+    AppendMenuW(hFile, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hFile, MF_STRING, IDM_FILE_EXIT,      L"E&xit\tAlt+F4");
 
     HMENU hEdit = CreatePopupMenu();
     AppendMenuW(hEdit, MF_STRING, IDM_EDIT_CUT,       L"Cu&t\tCtrl+X");
@@ -463,11 +728,13 @@ static void BuildMainMenuBar(HWND hwnd) {
     g_hFavMenu = CreatePopupMenu();
 
     g_hToolsMenu = CreatePopupMenu();
-    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_GPU,     L"&Enable Hardware GPU (Relaunch)");
-    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_SUSPEND, L"&Suspend Engine / Resume");
-    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_TRIMRAM, L"&Trim RAM Working Set Now");
+    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_GPU,       L"&Enable Hardware GPU (Relaunch)");
+    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_SUSPEND,   L"&Sleep / Wake Active Tab");
+    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_AUTOSLEEP, L"&Auto-Sleep Background Tabs (10s)");
+    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_SLEEPBG,   L"Sleep All &Background Tabs Now");
+    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_TRIMRAM,   L"&Trim RAM Working Set Now");
     AppendMenuW(g_hToolsMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_PREFS,   L"&Preferences...");
+    AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_PREFS,     L"&Preferences...");
 
     HMENU hHelp = CreatePopupMenu();
     AppendMenuW(hHelp, MF_STRING, IDM_HELP_START,    L"Crummium 98 &Start Page");
@@ -491,15 +758,20 @@ static void UpdateStatusBar(const wchar_t* msg) {
     if (!g_hStatus) return;
     if (msg) SendMessageW(g_hStatus, SB_SETTEXTW, 0, (LPARAM)msg);
 
+    int sleepingCount = 0;
+    for (const auto& t : g_tabs) {
+        if (t->isSuspended) ++sleepingCount;
+    }
+
     CH98_RamSnapshot snap = CH98_MeasureFullRamTree(g_wv2RootPid);
-    wchar_t ramBuf[160];
-    swprintf(ramBuf, 160,
-             L"Shell: %lu.%lu MB | Engine+Video: %lu.%lu MB (%lu procs) | Total: %lu.%lu MB%s",
+    wchar_t ramBuf[200];
+    swprintf(ramBuf, 200,
+             L"Tabs: %zu (%d sleeping) | Shell: %lu.%lu MB | Engine: %lu.%lu MB (%lu procs) | Total: %lu.%lu MB",
+             g_tabs.size(), sleepingCount,
              snap.guiShellKB / 1024, (snap.guiShellKB % 1024) / 102,
              snap.engineTreeKB / 1024, (snap.engineTreeKB % 1024) / 102,
              snap.processCount,
-             snap.totalKB / 1024, (snap.totalKB % 1024) / 102,
-             g_isSuspended ? L" [Suspended]" : L"");
+             snap.totalKB / 1024, (snap.totalKB % 1024) / 102);
     SendMessageW(g_hStatus, SB_SETTEXTW, 1, (LPARAM)ramBuf);
 }
 
@@ -507,7 +779,6 @@ static void LayoutWindow(HWND hwnd) {
     RECT rc;
     GetClientRect(hwnd, &rc);
     int w = rc.right - rc.left;
-    int h = rc.bottom - rc.top;
 
     int y = 2;
 
@@ -522,7 +793,7 @@ static void LayoutWindow(HWND hwnd) {
         for (int i = 0; i < 8; ++i) {
             MoveWindow(stdBtns[i], x, y, widths[i], 34, TRUE);
             x += widths[i] + 2;
-            if (i == 4 || i == 5) x += 6; /* Visual separator gap */
+            if (i == 4 || i == 5) x += 6;
         }
         y += STD_BAR_H;
     }
@@ -577,30 +848,40 @@ static void LayoutWindow(HWND hwnd) {
         }
     }
 
+    /* Row 4: Classic Windows 98 Tab Bar */
+    g_tabBarY = y + 1;
+    g_webTopY = g_tabBarY + TAB_BAR_H + 1;
+
     /* Bottom Status Bar */
     ShowWindow(g_hStatus, g_showStatus ? SW_SHOW : SW_HIDE);
-    int bottomOffset = 1;
     if (g_showStatus) {
         SendMessageW(g_hStatus, WM_SIZE, 0, 0);
-        int leftPaneW = w - 440;
-        if (leftPaneW < 120) leftPaneW = 120;
+        int leftPaneW = w - 520;
+        if (leftPaneW < 110) leftPaneW = 110;
         int parts[2] = { leftPaneW, -1 };
         SendMessageW(g_hStatus, SB_SETPARTS, 2, (LPARAM)parts);
-        bottomOffset = STATUS_H + 1;
     }
 
-    if (g_controller) {
-        RECT webRc = { 2, y + 1, w - 2, h - bottomOffset };
-        if (webRc.bottom < webRc.top) webRc.bottom = webRc.top;
-        g_controller->put_Bounds(webRc);
+    /* Resize active tab WebView2 controller */
+    RECT webRc = GetWebViewportRect(hwnd);
+    BrowserTab* act = GetActiveTab();
+    if (act && act->controller) {
+        act->controller->put_Bounds(webRc);
     }
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
-static void ShowBuiltInStartPage() {
-    if (!g_webview) return;
-    SetWindowTextW(g_hUrl, L"about:home");
-    SetWindowTextW(g_hMain, L"Crummium 98: The Crummiest Browser Ever Made!");
+static void ShowBuiltInStartPageForTab(BrowserTab* tab) {
+    if (!tab) return;
+    tab->url   = L"about:home";
+    tab->title = L"Crummium 98 Start";
+
+    if (tab == GetActiveTab()) {
+        SyncActiveTabChrome();
+    }
+    InvalidateTabBar(g_hMain);
+
+    if (!tab->webview) return;
 
     std::wstring imgUri = LoadEmbeddedAntsImgDataUri();
     std::wstring imgTag = imgUri.empty()
@@ -608,11 +889,11 @@ static void ShowBuiltInStartPage() {
         : (L"<div class='hero'><img src='" + imgUri +
            L"' alt='Two ants crawling toward cookie crumbs and a half-eaten cookie' />"
            L"<div><b>Zero Bloat. Maximum Crumbs.</b><br>"
-           L"Renders full modern YouTube, Facebook, Fox News, and the open web inside a ~1.8 MB Windows 98 shell.</div></div>");
+           L"Renders full modern YouTube, Twitch, Facebook, and Fox News inside a ~2 MB Windows 98 shell with automatic background-tab sleeping.</div></div>");
 
     std::wstring html =
         L"<!doctype html><html><head><meta charset='utf-8'>"
-        L"<title>Crummium 98: The Crummiest Browser Ever Made!</title>"
+        L"<title>Crummium 98 Start</title>"
         L"<style>"
         L"body{font-family:Tahoma,Arial,sans-serif;background:#ffffff;color:#111;margin:20px;max-width:880px;}"
         L"h1{color:#000080;font-size:21px;border-bottom:2px solid #000080;padding-bottom:6px;margin-top:0;}"
@@ -628,7 +909,7 @@ static void ShowBuiltInStartPage() {
         imgTag +
         L"<div class='box'>"
         L"<form onsubmit=\"var u=document.getElementById('q').value.trim();if(!u)return false;if(u.indexOf('://')<0)u='https://'+u;location.href=u;return false;\">"
-        L"<input id='q' type='text' placeholder='Type any website (e.g. foxnews.com, youtube.com, biblegateway.com)...' /> "
+        L"<input id='q' type='text' placeholder='Type any website (e.g. twitch.tv, foxnews.com, youtube.com)...' /> "
         L"<button type='submit'>Go</button></form>"
         L"<p style='margin:10px 0 0 0;font-size:13px;'>Quick Links: "
         L"<a href='https://www.youtube.com'>YouTube</a>"
@@ -637,18 +918,26 @@ static void ShowBuiltInStartPage() {
         L"<a href='https://afr.net'>afr.net</a>"
         L"<a href='https://www.foxnews.com'>Fox News</a>"
         L"</p></div>"
-        L"<p style='font-size:13px;'>Tip: Click <b>+ Add</b> or <b>Edit...</b> on the Links bar (or <b>Favorites -&gt; Edit Links</b>) to customize your bookmarks. Use <b>Help -&gt; Win98 SE Companion Server Guide</b> for setting up a separate modern PC to serve Windows 98 SE.</p>"
+        L"<p style='font-size:13px;'><b>Zero-Bloat Tabs:</b> Press <b>Ctrl+T</b> (or click <b>+</b>) for a new tab, <b>Ctrl+W</b> or middle-click to close. Silent background tabs automatically go to sleep (<b>[zZ]</b>) after 10 seconds to free RAM &amp; CPU while tabs playing audio stay awake.</p>"
         L"<div class='foot'>Licensed under <b>GNU GPL v3.0 (GPL-3.0-or-later)</b> &mdash; Copyright (C) 2026 Andrew D. Harris &lt;andrew2325@gmail.com&gt; with the help of Gemini!</div>"
         L"</body></html>";
 
-    g_webview->NavigateToString(html.c_str());
+    tab->webview->NavigateToString(html.c_str());
     UpdateStatusBar(L"Ready");
 }
 
-static void ShowWin98ServerGuidePage() {
-    if (!g_webview) return;
-    SetWindowTextW(g_hUrl, L"about:win98-server");
-    SetWindowTextW(g_hMain, L"Win98 SE Companion Server Setup - Crummium 98");
+static void ShowWin98ServerGuideForTab(BrowserTab* tab) {
+    if (!tab) return;
+    tab->url   = L"about:win98-server";
+    tab->title = L"Win98 SE Server Guide";
+
+    if (tab == GetActiveTab()) {
+        SyncActiveTabChrome();
+    }
+    InvalidateTabBar(g_hMain);
+
+    if (!tab->webview) return;
+
     const wchar_t* html =
         L"<!doctype html><html><head><meta charset='utf-8'><title>Win98 SE Companion Server Guide</title>"
         L"<style>body{font-family:Tahoma,Arial,sans-serif;margin:24px;max-width:860px;line-height:1.5;}"
@@ -663,63 +952,396 @@ static void ShowWin98ServerGuidePage() {
         L"<pre>npm install\nnpm run build\nnpm start</pre>"
         L"<p>Connect your Windows 98 SE browser to <code>http://&lt;MODERN-PC-IP&gt;:3000</code> (allow TCP ports 3000 &amp; 8080 in Windows Firewall on your private LAN).</p>"
         L"</body></html>";
-    g_webview->NavigateToString(html);
+
+    tab->webview->NavigateToString(html);
     UpdateStatusBar(L"Viewing Win98 SE Companion Server Guide");
 }
 
-static void NavigateTo(const wchar_t* rawUrl) {
-    if (!g_webview || !rawUrl || !rawUrl[0]) return;
+static void ResumeTab(BrowserTab* tab, bool makeVisible) {
+    if (!tab) return;
+    if (tab->controller && makeVisible) {
+        tab->controller->put_Bounds(GetWebViewportRect(g_hMain));
+        tab->controller->put_IsVisible(TRUE);
+    }
+    if (tab->isSuspended && tab->webview) {
+        ComPtr<ICoreWebView2_3> wv3;
+        if (SUCCEEDED(tab->webview.As(&wv3)) && wv3) {
+            wv3->Resume();
+        }
+        tab->isSuspended    = false;
+        tab->suspendPending = false;
+    }
+    if (tab == GetActiveTab()) {
+        SyncActiveTabChrome();
+        InvalidateRect(g_hMain, nullptr, FALSE);
+    } else {
+        InvalidateTabBar(g_hMain);
+    }
+}
+
+static void SuspendTab(BrowserTab* tab, bool manualActive) {
+    if (!tab || !tab->webview || !tab->controller) return;
+    if (tab->isSuspended || tab->suspendPending) return;
+
+    ComPtr<ICoreWebView2_3> wv3;
+    if (FAILED(tab->webview.As(&wv3)) || !wv3) return;
+
+    /* WebView2 requires IsVisible == FALSE before TrySuspend() can succeed */
+    tab->controller->put_IsVisible(FALSE);
+    tab->suspendPending = true;
+
+    uint64_t tabId = tab->id;
+    wv3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
+        [tabId, manualActive](HRESULT hr, BOOL ok) -> HRESULT {
+            BrowserTab* t = FindTabById(tabId);
+            if (!t) return S_OK;
+            t->suspendPending = false;
+
+            if (SUCCEEDED(hr) && ok) {
+                t->isSuspended = true;
+                CH98_TrimWorkingSetTree(g_wv2RootPid);
+                if (t == GetActiveTab()) {
+                    SyncActiveTabChrome();
+                    InvalidateRect(g_hMain, nullptr, FALSE);
+                } else {
+                    InvalidateTabBar(g_hMain);
+                }
+                UpdateStatusBar(manualActive
+                    ? L"Active tab put to sleep - RAM trimmed"
+                    : L"Background tab auto-slept to save RAM");
+            } else if (manualActive && t == GetActiveTab() && t->controller) {
+                t->controller->put_IsVisible(TRUE);
+            }
+            return S_OK;
+        }).Get());
+}
+
+static void CheckAutoSleepBackgroundTabs() {
+    ULONGLONG now = GetTickCount64();
+    bool needTabRepaint = false;
+
+    for (size_t i = 0; i < g_tabs.size(); ++i) {
+        if ((int)i == g_activeTab) continue;
+        BrowserTab* t = g_tabs[i].get();
+        if (!t->webview || !t->controller || t->isSuspended || t->suspendPending) continue;
+
+        bool audio = IsTabPlayingAudio(t);
+        if (audio != t->isPlayingAudio) {
+            t->isPlayingAudio = audio;
+            needTabRepaint = true;
+        }
+        if (!g_autoSleepTabs) continue;
+        if (audio) continue; /* Keep background audio tabs (e.g., Twitch/YouTube music) awake */
+
+        if (now >= t->lastActiveTick && (now - t->lastActiveTick) >= AUTO_SLEEP_DELAY_MS) {
+            SuspendTab(t, false);
+        }
+    }
+
+    if (needTabRepaint) {
+        InvalidateTabBar(g_hMain);
+    }
+}
+
+static void SleepAllBackgroundTabsNow() {
+    int count = 0;
+    for (size_t i = 0; i < g_tabs.size(); ++i) {
+        if ((int)i == g_activeTab) continue;
+        BrowserTab* t = g_tabs[i].get();
+        if (t->webview && t->controller && !t->isSuspended && !t->suspendPending) {
+            SuspendTab(t, false);
+            ++count;
+        }
+    }
+    CH98_TrimWorkingSetTree(g_wv2RootPid);
+    if (count > 0) {
+        UpdateStatusBar(L"Sleeping all background tabs and trimming RAM...");
+    } else {
+        UpdateStatusBar(L"All background tabs are already asleep");
+    }
+}
+
+static void NavigateTab(BrowserTab* tab, const wchar_t* rawUrl) {
+    if (!tab || !rawUrl || !rawUrl[0]) return;
     std::wstring url = TrimW(rawUrl);
     if (url.empty()) return;
 
+    if (tab == GetActiveTab() && tab->isSuspended) {
+        ResumeTab(tab, true);
+    }
+
     if (url == L"about:home") {
-        ShowBuiltInStartPage();
+        ShowBuiltInStartPageForTab(tab);
         return;
     }
     if (url == L"about:win98-server") {
-        ShowWin98ServerGuidePage();
+        ShowWin98ServerGuideForTab(tab);
         return;
     }
-    if (url.find(L"://") == std::wstring::npos && url.rfind(L"about:", 0) != 0 && url.rfind(L"view-source:", 0) != 0) {
+    if (url.find(L"://") == std::wstring::npos &&
+        url.rfind(L"about:", 0) != 0 &&
+        url.rfind(L"view-source:", 0) != 0) {
         url = L"https://" + url;
     }
-    if (g_isSuspended) {
-        ComPtr<ICoreWebView2_3> wv3;
-        if (SUCCEEDED(g_webview.As(&wv3))) {
-            wv3->Resume();
-            g_isSuspended = false;
-            UpdateMenuChecks();
-            InvalidateRect(g_hSuspend, nullptr, TRUE);
-        }
+
+    tab->url = url;
+    if (!tab->webview) {
+        tab->pendingUrl = url;
+        return;
     }
-    g_webview->Navigate(url.c_str());
-    UpdateStatusBar(L"Loading...");
+    tab->webview->Navigate(url.c_str());
+    if (tab == GetActiveTab()) {
+        SetWindowTextW(g_hUrl, url.c_str());
+        UpdateStatusBar(L"Loading...");
+    }
 }
 
-static void SuspendOrResumeEngine(bool suspend) {
-    if (!g_webview) return;
-    ComPtr<ICoreWebView2_3> wv3;
-    if (FAILED(g_webview.As(&wv3))) return;
+static void SwitchToTab(HWND hwnd, int idx) {
+    if (idx < 0 || idx >= (int)g_tabs.size()) return;
+    if (idx == g_activeTab) {
+        BrowserTab* cur = GetActiveTab();
+        if (cur && cur->isSuspended) {
+            ResumeTab(cur, true);
+            UpdateStatusBar(L"Tab woke up");
+        }
+        return;
+    }
 
-    if (suspend && !g_isSuspended) {
-        wv3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
-            [](HRESULT hr, BOOL ok) -> HRESULT {
-                if (SUCCEEDED(hr) && ok) {
-                    g_isSuspended = true;
-                    CH98_TrimWorkingSetTree(g_wv2RootPid);
-                    UpdateMenuChecks();
-                    if (g_hSuspend) InvalidateRect(g_hSuspend, nullptr, TRUE);
-                    UpdateStatusBar(L"Engine suspended - process tree trimmed");
+    /* Hide previously active tab and stamp its idle timer */
+    BrowserTab* prev = GetActiveTab();
+    if (prev) {
+        prev->lastActiveTick = GetTickCount64();
+        prev->isPlayingAudio = IsTabPlayingAudio(prev);
+        if (prev->controller) {
+            prev->controller->put_IsVisible(FALSE);
+        }
+    }
+
+    g_activeTab = idx;
+    BrowserTab* next = GetActiveTab();
+    if (next) {
+        next->lastActiveTick = GetTickCount64();
+        if (next->isSuspended) {
+            ResumeTab(next, true);
+            UpdateStatusBar(L"Woke sleeping tab");
+        } else if (next->controller) {
+            next->controller->put_Bounds(GetWebViewportRect(hwnd));
+            next->controller->put_ZoomFactor(next->zoomFactor);
+            next->controller->put_IsVisible(TRUE);
+        }
+        SyncActiveTabChrome();
+    }
+    InvalidateTabBar(hwnd);
+}
+
+static void CreateNewTab(HWND hwnd, const std::wstring& initialUrl, bool activate) {
+    if (!g_env) return;
+    if ((int)g_tabs.size() >= MAX_TABS) {
+        UpdateStatusBar(L"Maximum tab limit (24) reached - close a tab first");
+        return;
+    }
+
+    auto tab = std::make_unique<BrowserTab>();
+    tab->id             = ++g_nextTabId;
+    tab->url            = initialUrl.empty() ? L"about:home" : initialUrl;
+    tab->pendingUrl     = tab->url;
+    tab->title          = (tab->url == L"about:home") ? L"Crummium 98 Start" : L"Loading...";
+    tab->lastActiveTick = GetTickCount64();
+
+    uint64_t tabId = tab->id;
+    g_tabs.push_back(std::move(tab));
+    int newIdx = (int)g_tabs.size() - 1;
+
+    if (activate || g_activeTab < 0) {
+        SwitchToTab(hwnd, newIdx);
+    } else {
+        InvalidateTabBar(hwnd);
+    }
+
+    g_env->CreateCoreWebView2Controller(
+        hwnd,
+        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [hwnd, tabId](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+                if (FAILED(hr) || !ctrl) return hr;
+
+                int idx = -1;
+                BrowserTab* t = FindTabById(tabId, &idx);
+                if (!t) {
+                    /* Tab was closed before controller finished creating */
+                    ctrl->Close();
+                    return S_OK;
                 }
+
+                t->controller = ctrl;
+                t->controller->get_CoreWebView2(&t->webview);
+                if (g_wv2RootPid == 0 && t->webview) {
+                    t->webview->get_BrowserProcessId(&g_wv2RootPid);
+                }
+
+                ComPtr<ICoreWebView2Settings> st;
+                if (t->webview && SUCCEEDED(t->webview->get_Settings(&st)) && st) {
+                    st->put_IsStatusBarEnabled(FALSE);
+                    st->put_AreDefaultContextMenusEnabled(TRUE);
+                    st->put_AreDevToolsEnabled(FALSE);
+                    st->put_IsBuiltInErrorPageEnabled(TRUE);
+                }
+
+                EventRegistrationToken tok;
+                t->webview->add_NavigationStarting(
+                    Callback<ICoreWebView2NavigationStartingEventHandler>(
+                        [tabId](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+                            BrowserTab* cur = FindTabById(tabId);
+                            if (!cur) return S_OK;
+                            LPWSTR uri = nullptr;
+                            if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
+                                std::wstring u(uri);
+                                if (u.rfind(L"data:", 0) != 0 && u != L"about:blank") {
+                                    cur->url = u;
+                                    if (cur == GetActiveTab()) {
+                                        SetWindowTextW(g_hUrl, uri);
+                                    }
+                                }
+                                CoTaskMemFree(uri);
+                            }
+                            if (cur == GetActiveTab()) UpdateStatusBar(L"Opening page...");
+                            return S_OK;
+                        }).Get(), &tok);
+
+                t->webview->add_NavigationCompleted(
+                    Callback<ICoreWebView2NavigationCompletedEventHandler>(
+                        [tabId](ICoreWebView2* wv, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
+                            BrowserTab* cur = FindTabById(tabId);
+                            if (!cur) return S_OK;
+                            LPWSTR title = nullptr;
+                            if (SUCCEEDED(wv->get_DocumentTitle(&title)) && title && title[0]) {
+                                cur->title = title;
+                                CoTaskMemFree(title);
+                            }
+                            if (cur == GetActiveTab()) {
+                                SyncActiveTabChrome();
+                                UpdateStatusBar(L"Done");
+                            }
+                            InvalidateTabBar(g_hMain);
+                            return S_OK;
+                        }).Get(), &tok);
+
+                t->webview->add_DocumentTitleChanged(
+                    Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
+                        [tabId](ICoreWebView2* wv, IUnknown*) -> HRESULT {
+                            BrowserTab* cur = FindTabById(tabId);
+                            if (!cur) return S_OK;
+                            LPWSTR title = nullptr;
+                            if (SUCCEEDED(wv->get_DocumentTitle(&title)) && title && title[0]) {
+                                cur->title = title;
+                                CoTaskMemFree(title);
+                            }
+                            if (cur == GetActiveTab()) {
+                                SyncActiveTabChrome();
+                            }
+                            InvalidateTabBar(g_hMain);
+                            return S_OK;
+                        }).Get(), &tok);
+
+                /* Open target="_blank" & middle-clicked links in a new Crummium 98 tab */
+                t->webview->add_NewWindowRequested(
+                    Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+                        [](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
+                            LPWSTR uri = nullptr;
+                            if (SUCCEEDED(args->get_Uri(&uri)) && uri && uri[0]) {
+                                std::wstring targetUrl(uri);
+                                CoTaskMemFree(uri);
+                                args->put_Handled(TRUE);
+                                CreateNewTab(g_hMain, targetUrl, true);
+                            }
+                            return S_OK;
+                        }).Get(), &tok);
+
+                /* Forward browser shortcuts (Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+L, Ctrl+P, F5) when WebView2 has focus */
+                t->controller->add_AcceleratorKeyPressed(
+                    Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
+                        [](ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs* args) -> HRESULT {
+                            COREWEBVIEW2_KEY_EVENT_KIND kind;
+                            if (FAILED(args->get_KeyEventKind(&kind))) return S_OK;
+                            if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN &&
+                                kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) {
+                                return S_OK;
+                            }
+                            UINT key = 0;
+                            if (FAILED(args->get_VirtualKey(&key))) return S_OK;
+
+                            bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+                            if (key == VK_F5) {
+                                args->put_Handled(TRUE);
+                                PostMessageW(g_hMain, WM_COMMAND, IDM_VIEW_REFRESH, 0);
+                            } else if (ctrl && key == 'T') {
+                                args->put_Handled(TRUE);
+                                PostMessageW(g_hMain, WM_COMMAND, IDM_FILE_NEW_TAB, 0);
+                            } else if (ctrl && key == 'W') {
+                                args->put_Handled(TRUE);
+                                PostMessageW(g_hMain, WM_COMMAND, IDM_FILE_CLOSE_TAB, 0);
+                            } else if (ctrl && key == 'L') {
+                                args->put_Handled(TRUE);
+                                PostMessageW(g_hMain, WM_COMMAND, IDM_FILE_OPEN_LOC, 0);
+                            } else if (ctrl && key == 'P') {
+                                args->put_Handled(TRUE);
+                                PostMessageW(g_hMain, WM_COMMAND, IDM_FILE_PRINT, 0);
+                            } else if (ctrl && key == VK_TAB && !g_tabs.empty()) {
+                                args->put_Handled(TRUE);
+                                PostMessageW(g_hMain, WM_COMMAND, shift ? IDM_FILE_PREV_TAB : IDM_FILE_NEXT_TAB, 0);
+                            }
+                            return S_OK;
+                        }).Get(), &tok);
+
+                bool isActive = (idx == g_activeTab);
+                t->controller->put_Bounds(GetWebViewportRect(hwnd));
+                t->controller->put_ZoomFactor(t->zoomFactor);
+                t->controller->put_IsVisible(isActive ? TRUE : FALSE);
+
+                std::wstring startTarget = t->pendingUrl;
+                t->pendingUrl.clear();
+                NavigateTab(t, startTarget.c_str());
                 return S_OK;
             }).Get());
-    } else if (!suspend && g_isSuspended) {
-        wv3->Resume();
-        g_isSuspended = false;
-        UpdateMenuChecks();
-        if (g_hSuspend) InvalidateRect(g_hSuspend, nullptr, TRUE);
-        UpdateStatusBar(L"Engine resumed");
+}
+
+static void CloseTab(HWND hwnd, int idx) {
+    if (idx < 0 || idx >= (int)g_tabs.size()) return;
+
+    /* Closing the last remaining tab resets it cleanly to Start Page */
+    if (g_tabs.size() == 1) {
+        ShowBuiltInStartPageForTab(g_tabs[0].get());
+        return;
     }
+
+    if (g_tabs[idx]->controller) {
+        g_tabs[idx]->controller->Close();
+    }
+    g_tabs.erase(g_tabs.begin() + idx);
+
+    if (idx < g_activeTab) {
+        --g_activeTab;
+    } else if (g_activeTab >= (int)g_tabs.size()) {
+        g_activeTab = (int)g_tabs.size() - 1;
+    }
+
+    BrowserTab* act = GetActiveTab();
+    if (act) {
+        act->lastActiveTick = GetTickCount64();
+        if (act->isSuspended) {
+            ResumeTab(act, true);
+        } else if (act->controller) {
+            act->controller->put_Bounds(GetWebViewportRect(hwnd));
+            act->controller->put_ZoomFactor(act->zoomFactor);
+            act->controller->put_IsVisible(TRUE);
+        }
+        SyncActiveTabChrome();
+    }
+
+    CH98_TrimWorkingSetTree(g_wv2RootPid);
+    InvalidateTabBar(hwnd);
+    UpdateStatusBar(L"Tab closed - RAM trimmed");
 }
 
 static void RelaunchWithGpu(HWND hwnd, bool enableGpu, bool closeCurrent) {
@@ -742,13 +1364,9 @@ static void AddCurrentPageToLinks(HWND hwnd) {
     if (url.empty()) return;
 
     std::wstring title = url;
-    if (g_webview) {
-        LPWSTR docTitle = nullptr;
-        if (SUCCEEDED(g_webview->get_DocumentTitle(&docTitle)) && docTitle) {
-            std::wstring dt = TrimW(docTitle);
-            if (!dt.empty()) title = dt;
-            CoTaskMemFree(docTitle);
-        }
+    BrowserTab* act = GetActiveTab();
+    if (act && !act->title.empty()) {
+        title = act->title;
     }
     if (title.size() > 26) title = title.substr(0, 26);
 
@@ -800,59 +1418,9 @@ static void InitStrippedWebEngine(HWND hwnd) {
                     return hr;
                 }
                 g_env = env;
-                return env->CreateCoreWebView2Controller(
-                    hwnd,
-                    Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                        [hwnd](HRESULT hr2, ICoreWebView2Controller* ctrl) -> HRESULT {
-                            if (FAILED(hr2) || !ctrl) return hr2;
-                            g_controller = ctrl;
-                            g_controller->get_CoreWebView2(&g_webview);
-                            g_webview->get_BrowserProcessId(&g_wv2RootPid);
-
-                            ComPtr<ICoreWebView2Settings> st;
-                            if (SUCCEEDED(g_webview->get_Settings(&st))) {
-                                st->put_IsStatusBarEnabled(FALSE);
-                                st->put_AreDefaultContextMenusEnabled(TRUE);
-                                st->put_AreDevToolsEnabled(FALSE);
-                                st->put_IsBuiltInErrorPageEnabled(TRUE);
-                            }
-
-                            EventRegistrationToken tok;
-                            g_webview->add_NavigationStarting(
-                                Callback<ICoreWebView2NavigationStartingEventHandler>(
-                                    [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
-                                        LPWSTR uri = nullptr;
-                                        if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
-                                            std::wstring u(uri);
-                                            if (u.rfind(L"data:", 0) != 0 && u != L"about:blank") {
-                                                SetWindowTextW(g_hUrl, uri);
-                                            }
-                                            CoTaskMemFree(uri);
-                                        }
-                                        UpdateStatusBar(L"Opening page...");
-                                        return S_OK;
-                                    }).Get(), &tok);
-
-                            g_webview->add_NavigationCompleted(
-                                Callback<ICoreWebView2NavigationCompletedEventHandler>(
-                                    [](ICoreWebView2* wv, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
-                                        LPWSTR title = nullptr;
-                                        if (SUCCEEDED(wv->get_DocumentTitle(&title)) && title && title[0]) {
-                                            std::wstring t(title);
-                                            if (t.find(L"Crummium 98") == std::wstring::npos) {
-                                                t += L" - Crummium 98";
-                                            }
-                                            SetWindowTextW(g_hMain, t.c_str());
-                                            CoTaskMemFree(title);
-                                        }
-                                        UpdateStatusBar(L"Done");
-                                        return S_OK;
-                                    }).Get(), &tok);
-
-                            LayoutWindow(hwnd);
-                            ShowBuiltInStartPage();
-                            return S_OK;
-                        }).Get());
+                LayoutWindow(hwnd);
+                CreateNewTab(hwnd, L"about:home", true);
+                return S_OK;
             }).Get());
 }
 
@@ -861,6 +1429,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CREATE: {
             CH98_ForceWin98Decorations(hwnd);
             g_hFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+            LOGFONTW lf = {};
+            GetObjectW(g_hFont, sizeof(lf), &lf);
+            lf.lfWeight = FW_BOLD;
+            g_hBoldFont = CreateFontIndirectW(&lf);
 
             BuildMainMenuBar(hwnd);
 
@@ -934,23 +1506,95 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
 
+        case WM_LBUTTONDOWN: {
+            POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+            if (pt.y >= g_tabBarY && pt.y <= g_tabBarY + TAB_BAR_H) {
+                std::vector<TabVisualRect> rects;
+                RECT plusRc;
+                ComputeTabLayout(hwnd, rects, plusRc);
+
+                if (PtInRect(&plusRc, pt)) {
+                    CreateNewTab(hwnd, L"about:home", true);
+                    return 0;
+                }
+                for (int i = 0; i < (int)rects.size(); ++i) {
+                    if (PtInRect(&rects[i].closeRc, pt)) {
+                        CloseTab(hwnd, i);
+                        return 0;
+                    }
+                    if (PtInRect(&rects[i].tabRc, pt)) {
+                        SwitchToTab(hwnd, i);
+                        return 0;
+                    }
+                }
+            }
+            break;
+        }
+
+        case WM_MBUTTONDOWN: {
+            POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+            if (pt.y >= g_tabBarY && pt.y <= g_tabBarY + TAB_BAR_H) {
+                std::vector<TabVisualRect> rects;
+                RECT plusRc;
+                ComputeTabLayout(hwnd, rects, plusRc);
+                for (int i = 0; i < (int)rects.size(); ++i) {
+                    if (PtInRect(&rects[i].tabRc, pt)) {
+                        CloseTab(hwnd, i);
+                        return 0;
+                    }
+                }
+            }
+            break;
+        }
+
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            /* Draw classic Win98 ants-and-cookie emblem in the top-right corner of the icon toolbar */
+
+            /* Top-right Win98 ants-and-cookie emblem */
             if (g_showStdBar && g_hAppIconSm && rc.right > 460) {
                 RECT badge = { rc.right - 34, 4, rc.right - 4, 34 };
                 DrawEdge(hdc, &badge, EDGE_SUNKEN, BF_RECT);
                 DrawIconEx(hdc, rc.right - 27, 11, g_hAppIconSm, 16, 16, 0, nullptr, DI_NORMAL);
             }
+
+            /* Classic Windows 98 Tab Bar */
+            DrawWin98TabBar(hwnd, hdc);
+
+            /* If the active tab is manually suspended, show a clean Win98 notice in the viewport */
+            BrowserTab* act = GetActiveTab();
+            if (act && act->isSuspended) {
+                RECT vp = GetWebViewportRect(hwnd);
+                FillRect(hdc, &vp, GetSysColorBrush(COLOR_3DFACE));
+                RECT box = {
+                    (vp.left + vp.right) / 2 - 210,
+                    (vp.top + vp.bottom) / 2 - 42,
+                    (vp.left + vp.right) / 2 + 210,
+                    (vp.top + vp.bottom) / 2 + 42
+                };
+                DrawEdge(hdc, &box, EDGE_RAISED, BF_RECT);
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, RGB(0, 0, 128));
+                HGDIOBJ of = SelectObject(hdc, g_hBoldFont);
+                RECT t1 = { box.left + 12, box.top + 14, box.right - 12, box.top + 36 };
+                DrawTextW(hdc, L"This tab is sleeping to save RAM.", -1, &t1, DT_CENTER | DT_SINGLELINE);
+                SelectObject(hdc, g_hFont);
+                SetTextColor(hdc, RGB(0, 0, 0));
+                RECT t2 = { box.left + 12, box.top + 40, box.right - 12, box.bottom - 10 };
+                DrawTextW(hdc, L"Click 'Wake' in the toolbar, click the tab again, or enter a URL to resume.",
+                          -1, &t2, DT_CENTER | DT_WORDBREAK);
+                SelectObject(hdc, of);
+            }
+
             EndPaint(hwnd, &ps);
             return 0;
         }
 
         case WM_TIMER:
             if (wp == IDT_RAM_POLL) {
+                CheckAutoSleepBackgroundTabs();
                 UpdateStatusBar(nullptr);
                 return 0;
             }
@@ -959,63 +1603,51 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SIZE:
             LayoutWindow(hwnd);
             if (wp == SIZE_MINIMIZED) {
-                SuspendOrResumeEngine(true);
+                BrowserTab* act = GetActiveTab();
+                if (act && !IsTabPlayingAudio(act)) {
+                    SuspendTab(act, false);
+                }
             } else if (wp == SIZE_RESTORED || wp == SIZE_MAXIMIZED) {
-                SuspendOrResumeEngine(false);
+                BrowserTab* act = GetActiveTab();
+                if (act && act->isSuspended) {
+                    ResumeTab(act, true);
+                }
             }
             return 0;
 
         case WM_COMMAND: {
             int id = LOWORD(wp);
+            BrowserTab* act = GetActiveTab();
 
             /* Dynamic Links bar buttons */
             if (id >= IDC_LINK_BASE && id < IDC_LINK_BASE + (int)g_links.size()) {
-                NavigateTo(g_links[id - IDC_LINK_BASE].url.c_str());
+                if (act) NavigateTab(act, g_links[id - IDC_LINK_BASE].url.c_str());
                 return 0;
             }
             /* Dynamic Favorites menu items */
             if (id >= IDM_FAV_BASE && id < IDM_FAV_BASE + (int)g_links.size()) {
-                NavigateTo(g_links[id - IDM_FAV_BASE].url.c_str());
+                if (act) NavigateTab(act, g_links[id - IDM_FAV_BASE].url.c_str());
                 return 0;
             }
 
             switch (id) {
-                /* Toolbar + View navigation */
-                case IDC_BTN_BACK:
-                case IDM_VIEW_BACK:
-                    if (g_webview) g_webview->GoBack();
+                /* Tabs & File Menu */
+                case IDM_FILE_NEW_TAB:
+                    CreateNewTab(hwnd, L"about:home", true);
                     return 0;
-                case IDC_BTN_FWD:
-                case IDM_VIEW_FWD:
-                    if (g_webview) g_webview->GoForward();
+                case IDM_FILE_CLOSE_TAB:
+                    if (g_activeTab >= 0) CloseTab(hwnd, g_activeTab);
                     return 0;
-                case IDC_BTN_STOP:
-                case IDM_VIEW_STOP:
-                    if (g_webview) g_webview->Stop();
+                case IDM_FILE_NEXT_TAB:
+                    if (!g_tabs.empty()) {
+                        SwitchToTab(hwnd, (g_activeTab + 1) % (int)g_tabs.size());
+                    }
                     return 0;
-                case IDC_BTN_RELOAD:
-                case IDM_VIEW_REFRESH:
-                    if (g_webview) g_webview->Reload();
+                case IDM_FILE_PREV_TAB:
+                    if (!g_tabs.empty()) {
+                        SwitchToTab(hwnd, (g_activeTab - 1 + (int)g_tabs.size()) % (int)g_tabs.size());
+                    }
                     return 0;
-                case IDC_BTN_HOME:
-                case IDM_HELP_START:
-                    ShowBuiltInStartPage();
-                    return 0;
-                case IDC_BTN_FAV: {
-                    /* Pop up the classic Win98 Favorites menu right below the Favorites icon button */
-                    RECT brc;
-                    GetWindowRect(g_hFav, &brc);
-                    TrackPopupMenu(g_hFavMenu, TPM_LEFTALIGN | TPM_TOPALIGN, brc.left, brc.bottom, 0, hwnd, nullptr);
-                    return 0;
-                }
-                case IDC_BTN_GO: {
-                    wchar_t url[2048] = { 0 };
-                    GetWindowTextW(g_hUrl, url, 2048);
-                    NavigateTo(url);
-                    return 0;
-                }
-
-                /* File Menu */
                 case IDM_FILE_OPEN_LOC:
                     SetFocus(g_hUrl);
                     SendMessageW(g_hUrl, EM_SETSEL, 0, -1);
@@ -1024,28 +1656,68 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     RelaunchWithGpu(hwnd, g_gpuEnabled, false);
                     return 0;
                 case IDM_FILE_PRINT:
-                    if (g_webview) g_webview->ExecuteScript(L"window.print();", nullptr);
+                    if (act && act->webview) act->webview->ExecuteScript(L"window.print();", nullptr);
                     return 0;
                 case IDM_FILE_EXIT:
                     DestroyWindow(hwnd);
                     return 0;
 
+                /* Toolbar + View navigation */
+                case IDC_BTN_BACK:
+                case IDM_VIEW_BACK:
+                    if (act && act->webview) act->webview->GoBack();
+                    return 0;
+                case IDC_BTN_FWD:
+                case IDM_VIEW_FWD:
+                    if (act && act->webview) act->webview->GoForward();
+                    return 0;
+                case IDC_BTN_STOP:
+                case IDM_VIEW_STOP:
+                    if (act && act->webview) act->webview->Stop();
+                    return 0;
+                case IDC_BTN_RELOAD:
+                case IDM_VIEW_REFRESH:
+                    if (act && act->webview) {
+                        if (act->isSuspended) ResumeTab(act, true);
+                        act->webview->Reload();
+                    }
+                    return 0;
+                case IDC_BTN_HOME:
+                case IDM_HELP_START:
+                    if (act) {
+                        if (act->isSuspended) ResumeTab(act, true);
+                        ShowBuiltInStartPageForTab(act);
+                    }
+                    return 0;
+                case IDC_BTN_FAV: {
+                    RECT brc;
+                    GetWindowRect(g_hFav, &brc);
+                    TrackPopupMenu(g_hFavMenu, TPM_LEFTALIGN | TPM_TOPALIGN, brc.left, brc.bottom, 0, hwnd, nullptr);
+                    return 0;
+                }
+                case IDC_BTN_GO: {
+                    wchar_t url[2048] = { 0 };
+                    GetWindowTextW(g_hUrl, url, 2048);
+                    if (act) NavigateTab(act, url);
+                    return 0;
+                }
+
                 /* Edit Menu */
                 case IDM_EDIT_CUT:
                     if (GetFocus() == g_hUrl) SendMessageW(g_hUrl, WM_CUT, 0, 0);
-                    else if (g_webview) g_webview->ExecuteScript(L"document.execCommand('cut');", nullptr);
+                    else if (act && act->webview) act->webview->ExecuteScript(L"document.execCommand('cut');", nullptr);
                     return 0;
                 case IDM_EDIT_COPY:
                     if (GetFocus() == g_hUrl) SendMessageW(g_hUrl, WM_COPY, 0, 0);
-                    else if (g_webview) g_webview->ExecuteScript(L"document.execCommand('copy');", nullptr);
+                    else if (act && act->webview) act->webview->ExecuteScript(L"document.execCommand('copy');", nullptr);
                     return 0;
                 case IDM_EDIT_PASTE:
                     if (GetFocus() == g_hUrl) SendMessageW(g_hUrl, WM_PASTE, 0, 0);
-                    else if (g_webview) g_webview->ExecuteScript(L"document.execCommand('paste');", nullptr);
+                    else if (act && act->webview) act->webview->ExecuteScript(L"document.execCommand('paste');", nullptr);
                     return 0;
                 case IDM_EDIT_SELECTALL:
                     if (GetFocus() == g_hUrl) SendMessageW(g_hUrl, EM_SETSEL, 0, -1);
-                    else if (g_webview) g_webview->ExecuteScript(L"document.execCommand('selectAll');", nullptr);
+                    else if (act && act->webview) act->webview->ExecuteScript(L"document.execCommand('selectAll');", nullptr);
                     return 0;
 
                 /* View Menu */
@@ -1074,29 +1746,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
                 case IDM_VIEW_ZOOMIN:
-                    if (g_controller) {
-                        g_zoomFactor = (g_zoomFactor < 2.5) ? (g_zoomFactor + 0.15) : 2.5;
-                        g_controller->put_ZoomFactor(g_zoomFactor);
+                    if (act && act->controller) {
+                        act->zoomFactor = (act->zoomFactor < 2.5) ? (act->zoomFactor + 0.15) : 2.5;
+                        act->controller->put_ZoomFactor(act->zoomFactor);
                     }
                     return 0;
                 case IDM_VIEW_ZOOMOUT:
-                    if (g_controller) {
-                        g_zoomFactor = (g_zoomFactor > 0.5) ? (g_zoomFactor - 0.15) : 0.5;
-                        g_controller->put_ZoomFactor(g_zoomFactor);
+                    if (act && act->controller) {
+                        act->zoomFactor = (act->zoomFactor > 0.5) ? (act->zoomFactor - 0.15) : 0.5;
+                        act->controller->put_ZoomFactor(act->zoomFactor);
                     }
                     return 0;
                 case IDM_VIEW_ZOOMRESET:
-                    if (g_controller) {
-                        g_zoomFactor = 1.0;
-                        g_controller->put_ZoomFactor(g_zoomFactor);
+                    if (act && act->controller) {
+                        act->zoomFactor = 1.0;
+                        act->controller->put_ZoomFactor(act->zoomFactor);
                     }
                     return 0;
                 case IDM_VIEW_SOURCE: {
                     wchar_t url[2048] = { 0 };
                     GetWindowTextW(g_hUrl, url, 2048);
                     std::wstring u = TrimW(url);
-                    if (!u.empty() && u.rfind(L"about:", 0) != 0 && u.rfind(L"view-source:", 0) != 0) {
-                        NavigateTo((L"view-source:" + u).c_str());
+                    if (act && !u.empty() && u.rfind(L"about:", 0) != 0 && u.rfind(L"view-source:", 0) != 0) {
+                        NavigateTab(act, (L"view-source:" + u).c_str());
                     }
                     return 0;
                 }
@@ -1125,7 +1797,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 case IDC_BTN_SUSPEND:
                 case IDM_TOOLS_SUSPEND:
-                    SuspendOrResumeEngine(!g_isSuspended);
+                    if (act) {
+                        if (act->isSuspended) {
+                            ResumeTab(act, true);
+                            UpdateStatusBar(L"Active tab resumed");
+                        } else {
+                            SuspendTab(act, true);
+                        }
+                    }
+                    return 0;
+                case IDM_TOOLS_AUTOSLEEP:
+                    g_autoSleepTabs = !g_autoSleepTabs;
+                    UpdateMenuChecks();
+                    UpdateStatusBar(g_autoSleepTabs
+                        ? L"Auto-Sleep Background Tabs enabled (10s idle)"
+                        : L"Auto-Sleep Background Tabs disabled");
+                    return 0;
+                case IDM_TOOLS_SLEEPBG:
+                    SleepAllBackgroundTabsNow();
                     return 0;
                 case IDM_TOOLS_TRIMRAM:
                     CH98_TrimWorkingSetTree(g_wv2RootPid);
@@ -1135,18 +1824,22 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     std::wstring msgText =
                         L"Crummium 98 Preferences\n\n"
                         L"- Hardware GPU Mode: " + std::wstring(g_gpuEnabled ? L"Enabled (--enable-gpu)" : L"Disabled (Low-RAM Software)") + L"\n"
-                        L"- Renderer Process Cap: 2 processes\n"
+                        L"- Auto-Sleep Background Tabs: " + std::wstring(g_autoSleepTabs ? L"Enabled (after 10s idle; audio tabs stay awake)" : L"Disabled") + L"\n"
+                        L"- Renderer Process Cap: 2 processes (shared across all tabs)\n"
                         L"- V8 JS Heap Cap: 256 MB\n"
                         L"- Disk Cache Cap: 32 MB\n"
                         L"- Links / Favorites File:\n  " + GetLinksIniPath() + L"\n\n"
-                        L"Use Tools -> Enable Hardware GPU to toggle GPU mode, or Favorites -> Edit Links to customize your links bar.";
+                        L"Shortcuts: Ctrl+T (New Tab), Ctrl+W (Close Tab), Ctrl+Tab (Next Tab), Middle-Click tab to close.";
                     MessageBoxW(hwnd, msgText.c_str(), L"Crummium 98 Preferences", MB_OK | MB_ICONINFORMATION);
                     return 0;
                 }
 
                 /* Help Menu */
                 case IDM_HELP_WIN98SRV:
-                    ShowWin98ServerGuidePage();
+                    if (act) {
+                        if (act->isSuspended) ResumeTab(act, true);
+                        ShowWin98ServerGuideForTab(act);
+                    }
                     return 0;
                 case IDM_HELP_LICENSE:
                     MessageBoxW(hwnd,
@@ -1160,8 +1853,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case IDM_HELP_ABOUT:
                     MessageBoxW(hwnd,
                         L"Crummium 98: The Crummiest Browser Ever Made!\n\n"
-                        L"Ultra-light pure Win32 browser for Windows 7 SP1 - Windows 11\n"
-                        L"with authentic Windows 98 window decorations and low-RAM WebView2.\n\n"
+                        L"Ultra-light pure Win32 tabbed browser for Windows 7 SP1 - Windows 11\n"
+                        L"with authentic Windows 98 window decorations and auto-sleeping low-RAM tabs.\n\n"
                         L"License: GNU GPL v3.0 (GPL-3.0-or-later)\n"
                         L"Author: Andrew D. Harris <andrew2325@gmail.com> with the help of Gemini!",
                         L"About Crummium 98", MB_OK | MB_ICONINFORMATION);
@@ -1172,7 +1865,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_DESTROY:
             KillTimer(hwnd, IDT_RAM_POLL);
-            if (g_controller) g_controller->Close();
+            for (auto& t : g_tabs) {
+                if (t && t->controller) t->controller->Close();
+            }
+            g_tabs.clear();
+            if (g_hBoldFont) DeleteObject(g_hBoldFont);
             PostQuitMessage(0);
             return 0;
     }
@@ -1214,6 +1911,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (msg.message == WM_KEYDOWN) {
+            bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
             if (msg.wParam == VK_RETURN && GetFocus() == g_hUrl) {
                 SendMessageW(g_hMain, WM_COMMAND, IDC_BTN_GO, 0);
                 continue;
@@ -1222,11 +1922,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
                 SendMessageW(g_hMain, WM_COMMAND, IDM_VIEW_REFRESH, 0);
                 continue;
             }
-            if ((GetKeyState(VK_CONTROL) & 0x8000) && msg.wParam == 'L') {
+            if (ctrl && msg.wParam == 'T') {
+                SendMessageW(g_hMain, WM_COMMAND, IDM_FILE_NEW_TAB, 0);
+                continue;
+            }
+            if (ctrl && msg.wParam == 'W') {
+                SendMessageW(g_hMain, WM_COMMAND, IDM_FILE_CLOSE_TAB, 0);
+                continue;
+            }
+            if (ctrl && msg.wParam == VK_TAB && !g_tabs.empty()) {
+                int next = shift
+                    ? (g_activeTab - 1 + (int)g_tabs.size()) % (int)g_tabs.size()
+                    : (g_activeTab + 1) % (int)g_tabs.size();
+                SwitchToTab(g_hMain, next);
+                continue;
+            }
+            if (ctrl && msg.wParam == 'L') {
                 SendMessageW(g_hMain, WM_COMMAND, IDM_FILE_OPEN_LOC, 0);
                 continue;
             }
-            if ((GetKeyState(VK_CONTROL) & 0x8000) && msg.wParam == 'P') {
+            if (ctrl && msg.wParam == 'P') {
                 SendMessageW(g_hMain, WM_COMMAND, IDM_FILE_PRINT, 0);
                 continue;
             }
