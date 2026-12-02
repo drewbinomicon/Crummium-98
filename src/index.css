@@ -1,0 +1,269 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --win98-face: #c0c0c0;
+    --win98-highlight: #ffffff;
+    --win98-light: #dfdfdf;
+    --win98-shadow: #808080;
+    --win98-dark: #000000;
+    --win98-title-active-start: #000080;
+    --win98-title-active-end: #1084d0;
+    --win98-title-inactive-start: #808080;
+    --win98-title-inactive-end: #b5b5b5;
+    --win98-desktop: #008080;
+    --win98-selection: #000080;
+    --win98-selection-text: #ffffff;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: "Tahoma", "Public Sans", "MS Sans Serif", Arial, sans-serif;
+    font-size: 12px;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+}
+
+/* Authentic Windows 98 3D bevels */
+.win98-window {
+  background-color: var(--win98-face);
+  border-top: 1px solid var(--win98-light);
+  border-left: 1px solid var(--win98-light);
+  border-right: 1px solid var(--win98-dark);
+  border-bottom: 1px solid var(--win98-dark);
+  box-shadow:
+    inset 1px 1px 0 var(--win98-highlight),
+    inset -1px -1px 0 var(--win98-shadow),
+    2px 2px 0 rgba(0, 0, 0, 0.28);
+}
+
+.win98-raised {
+  background-color: var(--win98-face);
+  border-top: 1px solid var(--win98-highlight);
+  border-left: 1px solid var(--win98-highlight);
+  border-right: 1px solid var(--win98-dark);
+  border-bottom: 1px solid var(--win98-dark);
+  box-shadow:
+    inset 1px 1px 0 var(--win98-light),
+    inset -1px -1px 0 var(--win98-shadow);
+}
+
+.win98-raised-thin {
+  background-color: var(--win98-face);
+  border-top: 1px solid var(--win98-highlight);
+  border-left: 1px solid var(--win98-highlight);
+  border-right: 1px solid var(--win98-shadow);
+  border-bottom: 1px solid var(--win98-shadow);
+}
+
+.win98-sunken {
+  background-color: #ffffff;
+  border-top: 1px solid var(--win98-shadow);
+  border-left: 1px solid var(--win98-shadow);
+  border-right: 1px solid var(--win98-highlight);
+  border-bottom: 1px solid var(--win98-highlight);
+  box-shadow:
+    inset 1px 1px 0 var(--win98-dark),
+    inset -1px -1px 0 var(--win98-light);
+}
+
+.win98-sunken-panel {
+  background-color: var(--win98-face);
+  border-top: 1px solid var(--win98-shadow);
+  border-left: 1px solid var(--win98-shadow);
+  border-right: 1px solid var(--win98-highlight);
+  border-bottom: 1px solid var(--win98-highlight);
+}
+
+.win98-btn {
+  background-color: var(--win98-face);
+  color: #000000;
+  border-top: 1px solid var(--win98-highlight);
+  border-left: 1px solid var(--win98-highlight);
+  border-right: 1px solid var(--win98-dark);
+  border-bottom: 1px solid var(--win98-dark);
+  box-shadow:
+    inset 1px 1px 0 var(--win98-light),
+    inset -1px -1px 0 var(--win98-shadow);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.win98-btn:active:not(:disabled),
+.win98-btn-pressed {
+  border-top: 1px solid var(--win98-dark);
+  border-left: 1px solid var(--win98-dark);
+  border-right: 1px solid var(--win98-highlight);
+  border-bottom: 1px solid var(--win98-highlight);
+  box-shadow:
+    inset 1px 1px 0 var(--win98-shadow),
+    inset -1px -1px 0 var(--win98-light);
+  padding-top: 1px;
+  padding-left: 1px;
+}
+
+.win98-btn:disabled {
+  color: var(--win98-shadow);
+  text-shadow: 1px 1px 0 var(--win98-highlight);
+  cursor: default;
+}
+
+.win98-btn:focus-visible,
+.win98-tool-btn:focus-visible {
+  outline: 1px dotted #000000;
+  outline-offset: -3px;
+}
+
+.win98-tool-btn {
+  background-color: transparent;
+  color: #000000;
+  border: 1px solid transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.win98-tool-btn:hover:not(:disabled) {
+  border-top: 1px solid var(--win98-highlight);
+  border-left: 1px solid var(--win98-highlight);
+  border-right: 1px solid var(--win98-shadow);
+  border-bottom: 1px solid var(--win98-shadow);
+}
+
+.win98-tool-btn:active:not(:disabled),
+.win98-tool-btn-active {
+  background-color: #d4d0c8;
+  border-top: 1px solid var(--win98-shadow);
+  border-left: 1px solid var(--win98-shadow);
+  border-right: 1px solid var(--win98-highlight);
+  border-bottom: 1px solid var(--win98-highlight);
+}
+
+.win98-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.win98-titlebar-active {
+  background: linear-gradient(
+    90deg,
+    var(--win98-title-active-start) 0%,
+    var(--win98-title-active-end) 100%
+  );
+  color: #ffffff;
+}
+
+.win98-titlebar-inactive {
+  background: linear-gradient(
+    90deg,
+    var(--win98-title-inactive-start) 0%,
+    var(--win98-title-inactive-end) 100%
+  );
+  color: #dfdfdf;
+}
+
+.win98-tab {
+  background-color: #b4b4b4;
+  border-top: 1px solid var(--win98-highlight);
+  border-left: 1px solid var(--win98-highlight);
+  border-right: 1px solid var(--win98-dark);
+  box-shadow: inset -1px 0 0 var(--win98-shadow);
+  color: #111111;
+}
+
+.win98-tab-active {
+  background-color: var(--win98-face);
+  border-top: 1px solid var(--win98-highlight);
+  border-left: 1px solid var(--win98-highlight);
+  border-right: 1px solid var(--win98-dark);
+  box-shadow:
+    inset 1px 1px 0 var(--win98-light),
+    inset -1px 0 0 var(--win98-shadow);
+  color: #000000;
+  font-weight: 600;
+  position: relative;
+  z-index: 2;
+  margin-bottom: -1px;
+  padding-bottom: 4px;
+}
+
+.win98-fieldset {
+  border-top: 1px solid var(--win98-shadow);
+  border-left: 1px solid var(--win98-shadow);
+  border-right: 1px solid var(--win98-highlight);
+  border-bottom: 1px solid var(--win98-highlight);
+  box-shadow:
+    inset 1px 1px 0 var(--win98-highlight),
+    inset -1px -1px 0 var(--win98-shadow);
+}
+
+.win98-dither-bg {
+  background-image:
+    linear-gradient(45deg, #d8d8d8 25%, transparent 25%),
+    linear-gradient(-45deg, #d8d8d8 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #d8d8d8 75%),
+    linear-gradient(-45deg, transparent 75%, #d8d8d8 75%);
+  background-size: 2px 2px;
+  background-position: 0 0, 0 1px, 1px -1px, -1px 0;
+  background-color: #ffffff;
+}
+
+.win98-scroll {
+  scrollbar-width: auto;
+  scrollbar-color: #c0c0c0 #dfdfdf;
+}
+
+.win98-scroll::-webkit-scrollbar {
+  width: 16px;
+  height: 16px;
+}
+
+.win98-scroll::-webkit-scrollbar-track {
+  background-color: #dfdfdf;
+  background-image:
+    linear-gradient(45deg, #c0c0c0 25%, transparent 25%),
+    linear-gradient(-45deg, #c0c0c0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #c0c0c0 75%),
+    linear-gradient(-45deg, transparent 75%, #c0c0c0 75%);
+  background-size: 2px 2px;
+}
+
+.win98-scroll::-webkit-scrollbar-thumb {
+  background-color: #c0c0c0;
+  border-top: 1px solid #ffffff;
+  border-left: 1px solid #ffffff;
+  border-right: 1px solid #000000;
+  border-bottom: 1px solid #000000;
+  box-shadow:
+    inset 1px 1px 0 #dfdfdf,
+    inset -1px -1px 0 #808080;
+}
+
+.font-mono-tabular {
+  font-family: "IBM Plex Mono", "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.selectable-text {
+  user-select: text;
+}
