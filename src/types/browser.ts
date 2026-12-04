@@ -62,12 +62,32 @@ export interface FetchedPageData {
   rawSource: string;
 }
 
+export const CRUMMY_SEARCH_ENGINES = [
+  'All Engines (Meta)',
+  'Bing',
+  'Google (News & Web)',
+  'DuckDuckGo',
+  'Wikipedia',
+  'Internet Archive',
+  'GitHub Repositories',
+  'Hacker News',
+] as const;
+
 export interface SearchResultItem {
+  rank?: number;
+  source?: string;
   title: string;
   snippet: string;
-  wordcount: number;
-  timestamp: string;
+  wordcount?: number;
+  timestamp?: string;
   url: string;
+}
+
+export interface CrummySearchPayload {
+  query: string;
+  engine: number;
+  page: number;
+  results: SearchResultItem[];
 }
 
 export interface BrowserTab {
@@ -77,7 +97,7 @@ export interface BrowserTab {
   loading: boolean;
   error: string | null;
   pageData: FetchedPageData | null;
-  searchResults: { query: string; results: SearchResultItem[] } | null;
+  searchResults: CrummySearchPayload | null;
   youtubeVideo: YoutubeVideoInfo | null;
   nativeBridgeSite: 'facebook' | 'youtube-home' | null;
   history: string[];

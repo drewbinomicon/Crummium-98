@@ -84,11 +84,13 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
   const [downloadingKit, setDownloadingKit] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
-  const handleDownloadZip = async (kit: 'full' | 'win7-11' | 'legacy98') => {
+  const handleDownloadZip = async (kit: 'full' | 'win7-11' | 'legacy98' | 'ps1-bat') => {
     setDownloadingKit(kit);
     setDownloadError(null);
     const filename =
-      kit === 'win7-11'
+      kit === 'ps1-bat'
+        ? 'Crummium98-VSCommunity-PS1-BAT-Build.zip'
+        : kit === 'win7-11'
         ? 'Crummium98-Win7-11-Cpp-Bundle.zip'
         : kit === 'legacy98'
         ? 'Crummium98-Legacy-Win98-Bundle.zip'
@@ -109,6 +111,56 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : 'Download failed.');
+    } finally {
+      setDownloadingKit(null);
+    }
+  };
+
+  const handleDownloadBuildScript = async (type: 'ps1' | 'bat') => {
+    const key = `script-${type}`;
+    setDownloadingKit(key);
+    setDownloadError(null);
+    const filename = type === 'bat' ? 'build_win7_11.bat' : 'Crummium98_Build.ps1';
+    try {
+      const resp = await fetch(`/api/download-build-script?type=${type}`);
+      if (!resp.ok) {
+        throw new Error(`Server returned HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : `${filename} download failed.`);
+    } finally {
+      setDownloadingKit(null);
+    }
+  };
+
+  const handleDownloadIconBmp = async () => {
+    setDownloadingKit('icon-bmp');
+    setDownloadError(null);
+    try {
+      const resp = await fetch('/api/download-icon-bmp');
+      if (!resp.ok) {
+        throw new Error(`Server returned HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'crummium98_icon.bmp';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setDownloadError(err instanceof Error ? err.message : 'Icon download failed.');
     } finally {
       setDownloadingKit(null);
     }
@@ -200,6 +252,32 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   <button
                     type="button"
+                    onClick={() => handleDownloadZip('ps1-bat')}
+                    disabled={downloadingKit !== null}
+                    className="win98-btn px-2.5 py-1 text-[11px] font-bold text-[#005500]"
+                  >
+                    {downloadingKit === 'ps1-bat'
+                      ? 'Exporting .PS1 + .BAT...'
+                      : 'Export .PS1 + .BAT VS Community Build (.ZIP)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadBuildScript('ps1')}
+                    disabled={downloadingKit !== null}
+                    className="win98-btn px-2 py-1 text-[11px] font-bold text-[#000080]"
+                  >
+                    {downloadingKit === 'script-ps1' ? 'Downloading...' : 'Export .PS1'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadBuildScript('bat')}
+                    disabled={downloadingKit !== null}
+                    className="win98-btn px-2 py-1 text-[11px] font-bold text-[#000080]"
+                  >
+                    {downloadingKit === 'script-bat' ? 'Downloading...' : 'Export .BAT'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleDownloadZip('win7-11')}
                     disabled={downloadingKit !== null}
                     className="win98-btn px-2.5 py-1 text-[11px] font-bold text-[#005500]"
@@ -214,6 +292,17 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
                     className="win98-btn px-2.5 py-1 text-[11px] font-bold text-[#000080]"
                   >
                     Win98 SE Companion Server Setup Guide →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadIconBmp}
+                    disabled={downloadingKit !== null}
+                    className="win98-btn px-2.5 py-1 text-[11px] font-bold text-[#000080] gap-1"
+                  >
+                    <CrummyHuntIcon size={13} />
+                    <span>
+                      {downloadingKit === 'icon-bmp' ? 'Downloading .BMP...' : 'Download Icon (.BMP)'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -563,7 +652,7 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
               Crummium 98 Native C++ Source, Pure Win32 Installer & Build Bundle
             </h1>
             <p className="text-[11px] text-[#444444] m-0 mt-0.5">
-              ~140 KB pure Win32 browser + standalone Crummium98Setup.exe wizard · Unzip and run win7_11\build_win7_11.bat on Windows
+              ~140 KB pure Win32 browser + standalone Crummium98Setup.exe wizard · Unzip and double-click build_win7_11.bat (runs build_win7_11.ps1 with Visual Studio Community)
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -600,11 +689,27 @@ export const InternalPages: React.FC<InternalPagesProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => handleDownloadZip(sourceKitTab)}
+              onClick={() => handleDownloadZip('ps1-bat')}
               disabled={downloadingKit !== null}
               className="win98-btn px-2.5 py-1 text-[11px] font-bold text-[#005500]"
             >
-              {downloadingKit === sourceKitTab ? 'Zipping...' : 'Download Kit (.ZIP)'}
+              {downloadingKit === 'ps1-bat' ? 'Exporting...' : 'Export .PS1 + .BAT Build (.ZIP)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadBuildScript('ps1')}
+              disabled={downloadingKit !== null}
+              className="win98-btn px-2 py-1 text-[11px] font-bold text-[#000080]"
+            >
+              .PS1
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadBuildScript('bat')}
+              disabled={downloadingKit !== null}
+              className="win98-btn px-2 py-1 text-[11px] font-bold text-[#000080]"
+            >
+              .BAT
             </button>
             <button
               type="button"

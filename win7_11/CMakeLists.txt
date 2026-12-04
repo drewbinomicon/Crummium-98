@@ -11,6 +11,7 @@ add_executable(crummium98 WIN32
     crummium98_win7_11.cpp
     crummium98.rc
     win98_chrome.h
+    crummy_search.h
 )
 
 # Static CRT + minimum binary size (~140 KB)
@@ -25,7 +26,7 @@ set(WEBVIEW2_SDK_DIR "${CMAKE_SOURCE_DIR}/webview2" CACHE PATH "WebView2 SDK roo
 target_include_directories(crummium98 PRIVATE "${WEBVIEW2_SDK_DIR}/build/native/include")
 target_link_libraries(crummium98 PRIVATE
     "${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2LoaderStatic.lib"
-    user32 gdi32 comctl32 ole32 oleaut32 shell32 shlwapi version uuid psapi advapi32
+    user32 gdi32 comctl32 ole32 oleaut32 shell32 shlwapi version uuid psapi advapi32 wininet
 )
 
 # Standalone Pure Win32 C++ Setup Wizard (Crummium98Setup.exe)

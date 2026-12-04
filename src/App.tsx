@@ -116,7 +116,7 @@ const ADDRESS_PRESETS = [
   { label: 'Windows 7–11 RAM & Compat Matrix', url: 'about:compat' },
   { label: 'Memory & Suspension Profiler', url: 'about:memory' },
   { label: 'GNU GPL v3.0 License & Credits', url: 'about:license' },
-  { label: 'Example Domain', url: 'https://example.com' },
+  { label: 'Beard Cage', url: 'https://www.youtube.com/watch?v=wYi24D9lHqc' },
 ];
 
 function extractYoutubeVideoId(rawUrl: string): string | null {
@@ -236,6 +236,23 @@ export default function App() {
           return b;
         });
       }
+      const migrationKeyV3 = 'crummyhunt98_migrated_beard_cage_v3';
+      if (!localStorage.getItem(migrationKeyV3)) {
+        localStorage.setItem(migrationKeyV3, '1');
+        loaded = loaded.map((b) =>
+          b.url.toLowerCase().includes('example.com')
+            ? { ...b, title: 'Beard Cage', url: 'https://www.youtube.com/watch?v=wYi24D9lHqc' }
+            : b
+        );
+        if (!loaded.some((b) => b.url.includes('wYi24D9lHqc'))) {
+          loaded.push({
+            id: 'bm-9',
+            title: 'Beard Cage',
+            url: 'https://www.youtube.com/watch?v=wYi24D9lHqc',
+            folder: 'Links',
+          });
+        }
+      }
     } catch {
       // Ignore storage restrictions
     }
@@ -247,6 +264,7 @@ export default function App() {
 
   const [tabs, setTabs] = useState<BrowserTab[]>(() => [createTab('about:home')]);
   const [activeTabId, setActiveTabId] = useState<string>(() => '');
+  const [addressMode, setAddressMode] = useState<'address' | 'crummysearch'>('address');
   const [addressInput, setAddressInput] = useState('about:home');
   const [presetDropdownOpen, setPresetDropdownOpen] = useState(false);
   const [linksEditorOpen, setLinksEditorOpen] = useState(false);
@@ -418,7 +436,11 @@ export default function App() {
   // Keep browser window title synced with active tab
   useEffect(() => {
     if (!activeTab) return;
-    setAddressInput(activeTab.url);
+    if (addressMode === 'crummysearch' && activeTab.searchResults) {
+      setAddressInput(activeTab.searchResults.query);
+    } else if (addressMode === 'address') {
+      setAddressInput(activeTab.url);
+    }
     const nextTitle =
       activeTab.url === 'about:home'
         ? 'Crummium 98: The Crummiest Browser Ever Made!'
@@ -426,7 +448,7 @@ export default function App() {
     setWindows((prev) =>
       prev.map((w) => (w.id === 'browser' ? { ...w, title: nextTitle } : w))
     );
-  }, [activeTab?.id, activeTab?.url, activeTab?.title]);
+  }, [activeTab?.id, activeTab?.url, activeTab?.title, activeTab?.searchResults, addressMode]);
 
   // Close menus on outside click
   useEffect(() => {
@@ -557,9 +579,25 @@ export default function App() {
         return;
       }
 
-      // Search pseudo-protocol: search:<query>
-      if (dest.startsWith('search:')) {
-        const query = dest.slice(7).trim();
+      // CrummySearch / search pseudo-protocol: search:<query> or crummysearch:<engine>:<page>:<query>
+      if (dest.startsWith('search:') || dest.startsWith('crummysearch:')) {
+        let query = '';
+        let engine = 0;
+        let page = 1;
+        if (dest.startsWith('crummysearch:')) {
+          const rest = dest.slice('crummysearch:'.length);
+          const m = rest.match(/^(\d+):(\d+):([\s\S]+)$/);
+          if (m) {
+            engine = Math.max(0, Math.min(7, Number.parseInt(m[1], 10) || 0));
+            page = Math.max(1, Number.parseInt(m[2], 10) || 1);
+            query = m[3].trim();
+          } else {
+            query = rest.trim();
+          }
+        } else {
+          query = dest.slice(7).trim();
+        }
+        const canonicalDest = `crummysearch:${engine}:${page}:${query}`;
         const ctrl = new AbortController();
         abortControllersRef.current.set(tabId, ctrl);
 
@@ -567,12 +605,12 @@ export default function App() {
           prev.map((t) => {
             if (t.id !== tabId) return t;
             const nextHistory = pushHistory
-              ? [...t.history.slice(0, t.historyIndex + 1), dest]
+              ? [...t.history.slice(0, t.historyIndex + 1), canonicalDest]
               : t.history;
             return {
               ...t,
-              url: dest,
-              title: `Search: ${query}`,
+              url: canonicalDest,
+              title: `CrummySearch: ${query}`,
               loading: true,
               error: null,
               pageData: null,
@@ -587,16 +625,19 @@ export default function App() {
         );
 
         try {
-          const resp = await fetch(`/api/search?q=${encodeURIComponent(query)}`, {
-            signal: ctrl.signal,
-          });
+          const resp = await fetch(
+            `/api/search?q=${encodeURIComponent(query)}&engine=${engine}&page=${page}`,
+            { signal: ctrl.signal }
+          );
           const data = (await resp.json()) as {
             query?: string;
+            engine?: number;
+            page?: number;
             results?: SearchResultItem[];
             error?: string;
           };
           if (!resp.ok || data.error) {
-            throw new Error(data.error || `Search failed (HTTP ${resp.status})`);
+            throw new Error(data.error || `CrummySearch failed (HTTP ${resp.status})`);
           }
           setTabs((prev) =>
             prev.map((t) =>
@@ -604,7 +645,12 @@ export default function App() {
                 ? {
                     ...t,
                     loading: false,
-                    searchResults: { query: data.query || query, results: data.results || [] },
+                    searchResults: {
+                      query: data.query || query,
+                      engine: typeof data.engine === 'number' ? data.engine : engine,
+                      page: typeof data.page === 'number' ? data.page : page,
+                      results: data.results || [],
+                    },
                     ramMb: 2.3,
                   }
                 : t
@@ -612,7 +658,7 @@ export default function App() {
           );
         } catch (err) {
           if (err instanceof Error && err.name === 'AbortError') return;
-          const msg = err instanceof Error ? err.message : 'Search failed.';
+          const msg = err instanceof Error ? err.message : 'CrummySearch failed.';
           setTabs((prev) =>
             prev.map((t) => (t.id === tabId ? { ...t, loading: false, error: msg } : t))
           );
@@ -806,20 +852,47 @@ export default function App() {
     [activeTab, focusWindow, loadIntoTab]
   );
 
+  const handleAddressModeChange = (nextMode: 'address' | 'crummysearch') => {
+    setAddressMode(nextMode);
+    setPresetDropdownOpen(false);
+    if (nextMode === 'crummysearch') {
+      if (activeTab?.searchResults) {
+        setAddressInput(activeTab.searchResults.query);
+      } else {
+        setAddressInput('');
+      }
+      flashNotice('CrummySearch mode: type a query and press Enter (multi-engine direct search)');
+    } else if (activeTab) {
+      setAddressInput(activeTab.url);
+      flashNotice('Address mode: type a URL and press Enter');
+    }
+    window.setTimeout(() => {
+      const el = document.getElementById('ch98-url-bar') as HTMLInputElement | null;
+      el?.focus();
+      el?.select();
+    }, 0);
+  };
+
   const handleAddressSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = addressInput.trim();
     if (!raw) return;
     setPresetDropdownOpen(false);
+    if (addressMode === 'crummysearch') {
+      const currentEngine = activeTab?.searchResults?.engine ?? 0;
+      navigateActiveTab(`crummysearch:${currentEngine}:1:${raw}`);
+      return;
+    }
     if (
       /^about:/i.test(raw) ||
       /^https?:\/\//i.test(raw) ||
       /^search:/i.test(raw) ||
+      /^crummysearch:/i.test(raw) ||
       (raw.includes('.') && !raw.includes(' '))
     ) {
       navigateActiveTab(raw);
     } else {
-      navigateActiveTab(`search:${raw}`);
+      navigateActiveTab(`crummysearch:0:1:${raw}`);
     }
   };
 
@@ -1141,6 +1214,18 @@ export default function App() {
               FB
             </button>
 
+            <select
+              aria-label="Address bar mode"
+              value={addressMode}
+              onChange={(e) =>
+                handleAddressModeChange(e.target.value as 'address' | 'crummysearch')
+              }
+              className="win98-sunken h-[22px] bg-white text-[11px] text-black px-1 shrink-0 cursor-pointer"
+            >
+              <option value="address">Address</option>
+              <option value="crummysearch">CrummySearch</option>
+            </select>
+
             <div data-address-presets className="relative flex-1 flex items-center min-w-0">
               <div className="win98-sunken flex-1 flex items-center bg-white h-[22px] pl-1.5 pr-0.5 min-w-0">
                 <input
@@ -1149,7 +1234,11 @@ export default function App() {
                   value={addressInput}
                   onChange={(e) => setAddressInput(e.target.value)}
                   onFocus={(e) => e.currentTarget.select()}
-                  placeholder="Enter URL, YouTube link, or search..."
+                  placeholder={
+                    addressMode === 'crummysearch'
+                      ? 'CrummySearch query (Bing, Google, DDG, Wiki, Archive, GitHub, HN)...'
+                      : 'Enter URL, YouTube link, or search...'
+                  }
                   className="flex-1 min-w-0 bg-transparent text-[12px] text-black focus:outline-none"
                 />
                 <button
@@ -1183,7 +1272,7 @@ export default function App() {
             </div>
 
             <button type="submit" className="win98-btn h-[22px] px-2.5 text-[11px] font-bold shrink-0">
-              Go
+              {addressMode === 'crummysearch' ? 'Search' : 'Go'}
             </button>
             <button
               type="button"
@@ -1670,14 +1759,22 @@ export default function App() {
               </button>
             </div>
 
-            {/* Classic Address Bar */}
+            {/* Classic Address / CrummySearch Bar */}
             <form
               onSubmit={handleAddressSubmit}
               className="flex items-center gap-1.5 px-2 py-1 bg-[#c0c0c0] border-b border-[#808080] shrink-0"
             >
-              <label htmlFor="ch98-url-bar" className="text-[11px] text-black shrink-0">
-                Address
-              </label>
+              <select
+                aria-label="Address bar mode"
+                value={addressMode}
+                onChange={(e) =>
+                  handleAddressModeChange(e.target.value as 'address' | 'crummysearch')
+                }
+                className="win98-sunken h-[22px] bg-white text-[11px] text-black px-1 shrink-0 cursor-pointer"
+              >
+                <option value="address">Address</option>
+                <option value="crummysearch">CrummySearch</option>
+              </select>
 
               <div data-address-presets className="relative flex-1 flex items-center min-w-0">
                 <div className="win98-sunken flex-1 flex items-center bg-white h-[22px] pl-1.5 pr-0.5 min-w-0">
@@ -1694,7 +1791,11 @@ export default function App() {
                     value={addressInput}
                     onChange={(e) => setAddressInput(e.target.value)}
                     onFocus={(e) => e.currentTarget.select()}
-                    placeholder="Enter URL, YouTube video link, or search term..."
+                    placeholder={
+                      addressMode === 'crummysearch'
+                        ? 'Search with CrummySearch (Bing, Google, DDG, Wiki, Archive, GitHub, HN)...'
+                        : 'Enter URL, YouTube video link, or search term...'
+                    }
                     className="flex-1 min-w-0 bg-transparent text-[12px] text-black focus:outline-none font-normal"
                   />
                   <button
@@ -1728,7 +1829,7 @@ export default function App() {
               </div>
 
               <button type="submit" className="win98-btn h-[22px] px-3 text-[11px] font-bold shrink-0">
-                Go
+                {addressMode === 'crummysearch' ? 'Search' : 'Go'}
               </button>
               <button
                 type="button"
@@ -1993,6 +2094,9 @@ export default function App() {
               url={activeTab?.url ?? ''}
               settings={settings}
               onNavigate={navigateActiveTab}
+              onCrummySearch={(q: string, engine: number, page: number) =>
+                navigateActiveTab(`crummysearch:${engine}:${page}:${q}`)
+              }
               onRetry={handleRefresh}
               onHoverLink={setHoverUrl}
               onChangeRenderMode={(mode: RenderMode) => updateSettings({ renderMode: mode })}

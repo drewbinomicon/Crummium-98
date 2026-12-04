@@ -166,12 +166,12 @@ export const InternetOptionsContent: React.FC<InternetOptionsContentProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setHomeDraft('https://example.com');
-                    onUpdateSettings({ homePage: 'https://example.com' });
+                    setHomeDraft('https://www.youtube.com/watch?v=wYi24D9lHqc');
+                    onUpdateSettings({ homePage: 'https://www.youtube.com/watch?v=wYi24D9lHqc' });
                   }}
                   className="win98-btn px-2.5 py-0.5 text-[11px]"
                 >
-                  Use example.com
+                  Use Beard Cage
                 </button>
               </div>
             </fieldset>

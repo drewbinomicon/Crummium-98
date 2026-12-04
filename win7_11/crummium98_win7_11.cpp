@@ -37,6 +37,7 @@
 #include "WebView2.h"
 #include "WebView2EnvironmentOptions.h"
 #include "win98_chrome.h"
+#include "crummy_search.h"
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -54,13 +55,16 @@ using Microsoft::WRL::ComPtr;
 #define IDC_BTN_FAV         106
 #define IDC_BTN_GPU         107
 #define IDC_BTN_SUSPEND     108
-#define IDC_LBL_ADDR        109
+#define IDC_COMBO_ADDR_MODE 109
 #define IDC_EDIT_URL        110
 #define IDC_BTN_GO          111
 #define IDC_STATUS          112
+#define WM_APP_CRUMMY_SEARCH_DONE (WM_APP + 1)
 #define IDC_LBL_LINKS       113
 #define IDC_BTN_ADD_LINK    114
 #define IDC_BTN_EDIT_LINKS  115
+#define IDC_BTN_PROFILES    116
+#define IDC_BTN_TRIMRAM     117
 #define IDC_LINK_BASE       1200
 
 /* Classic Win98 Menu Bar Command IDs */
@@ -108,6 +112,16 @@ using Microsoft::WRL::ComPtr;
 #define IDM_HELP_LICENSE    2603
 #define IDM_HELP_ABOUT      2604
 
+#define IDM_PROF_NEW        2701
+#define IDM_PROF_OPEN_DIR   2702
+#define IDM_PROF_DEL_CUR    2703
+#define IDM_PROF_BASE       2800
+#define IDM_PROF_WIN_BASE   2900
+
+#define IDC_DLG_PROF_EDIT   3001
+#define IDC_DLG_PROF_OK     3002
+#define IDC_DLG_PROF_CANCEL 3003
+
 #define IDT_RAM_POLL        301
 
 static const int       STD_BAR_H           = 38;
@@ -135,6 +149,7 @@ struct BrowserTab {
     bool         isPlayingAudio = false;
     double       zoomFactor     = 1.0;
     ULONGLONG    lastActiveTick = 0;
+    uint64_t     searchSeq      = 0;
 };
 
 struct TabVisualRect {
@@ -149,9 +164,11 @@ static HWND  g_hStop      = nullptr;
 static HWND  g_hReload    = nullptr;
 static HWND  g_hHome      = nullptr;
 static HWND  g_hFav       = nullptr;
+static HWND  g_hProfiles  = nullptr;
 static HWND  g_hGpu       = nullptr;
+static HWND  g_hTrimRam   = nullptr;
 static HWND  g_hSuspend   = nullptr;
-static HWND  g_hAddrLbl   = nullptr;
+static HWND  g_hAddrMode  = nullptr;
 static HWND  g_hUrl       = nullptr;
 static HWND  g_hGo        = nullptr;
 static HWND  g_hLinksLbl  = nullptr;
@@ -163,14 +180,21 @@ static HFONT g_hBoldFont  = nullptr;
 static HMENU g_hMenu      = nullptr;
 static HMENU g_hViewMenu  = nullptr;
 static HMENU g_hFavMenu   = nullptr;
+static HMENU g_hProfMenu  = nullptr;
 static HMENU g_hToolsMenu = nullptr;
 static HICON g_hAppIconSm = nullptr;
 
 static std::vector<LinkEntry>                   g_links;
 static std::vector<HWND>                        g_linkButtons;
 static std::vector<std::unique_ptr<BrowserTab>> g_tabs;
-static int      g_activeTab  = -1;
-static uint64_t g_nextTabId  = 0;
+static std::vector<std::wstring>                g_profileNames;
+static int          g_activeTab     = -1;
+static uint64_t     g_nextTabId     = 0;
+static uint64_t     g_nextSearchSeq = 0;
+static int          g_addrMode      = 0; /* 0 = Address, 1 = CrummySearch */
+static int          g_crummyEngine  = 0; /* 0..7 matching CH98_CS_ENGINE_LABELS */
+static std::wstring g_profileName   = L"Default";
+static std::wstring g_startupUrl;
 
 static ComPtr<ICoreWebView2Environment> g_env;
 static UINT32 g_wv2RootPid    = 0;
@@ -190,10 +214,12 @@ static void SwitchToTab(HWND hwnd, int idx);
 static void CreateNewTab(HWND hwnd, const std::wstring& initialUrl, bool activate);
 static void CloseTab(HWND hwnd, int idx);
 static void NavigateTab(BrowserTab* tab, const wchar_t* rawUrl);
+static void StartCrummySearchForTab(BrowserTab* tab, const std::wstring& query, int engineIndex, int page);
 static void ShowBuiltInStartPageForTab(BrowserTab* tab);
 static void ShowWin98ServerGuideForTab(BrowserTab* tab);
 static void SuspendTab(BrowserTab* tab, bool manualActive);
 static void ResumeTab(BrowserTab* tab, bool makeVisible);
+static void RelaunchApp(HWND hwnd, bool enableGpu, const std::wstring& profileName, bool closeCurrent);
 
 static std::wstring GetExeDir() {
     wchar_t exeDir[MAX_PATH] = { 0 };
@@ -203,15 +229,116 @@ static std::wstring GetExeDir() {
     return std::wstring(exeDir);
 }
 
-static std::wstring GetLinksIniPath() {
-    return GetExeDir() + L"\\links.ini";
-}
-
 static std::wstring TrimW(const std::wstring& s) {
     size_t a = s.find_first_not_of(L" \t\r\n");
     if (a == std::wstring::npos) return L"";
     size_t b = s.find_last_not_of(L" \t\r\n");
     return s.substr(a, b - a + 1);
+}
+
+static std::wstring SanitizeProfileName(const std::wstring& raw) {
+    std::wstring clean;
+    for (wchar_t ch : raw) {
+        if ((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+            (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_' || ch == L' ') {
+            clean.push_back(ch);
+        }
+        if (clean.size() >= 32) break;
+    }
+    clean = TrimW(clean);
+    if (clean.empty() || clean == L"." || clean == L"..") return L"";
+    return clean;
+}
+
+static std::wstring GetProfilesRootDir() {
+    return GetExeDir() + L"\\profiles";
+}
+
+static std::wstring GetActiveProfileDir() {
+    if (_wcsicmp(g_profileName.c_str(), L"Default") == 0) {
+        return GetExeDir() + L"\\profile";
+    }
+    return GetProfilesRootDir() + L"\\" + g_profileName;
+}
+
+static std::wstring GetLinksIniPath() {
+    if (_wcsicmp(g_profileName.c_str(), L"Default") == 0) {
+        return GetExeDir() + L"\\links.ini";
+    }
+    CreateDirectoryW(GetProfilesRootDir().c_str(), nullptr);
+    CreateDirectoryW(GetActiveProfileDir().c_str(), nullptr);
+    return GetActiveProfileDir() + L"\\links.ini";
+}
+
+static void ParseCommandLineProfile(const wchar_t* cmdLine) {
+    if (!cmdLine) return;
+    const wchar_t* p = wcsstr(cmdLine, L"--profile=");
+    if (!p) return;
+    p += 10;
+    std::wstring val;
+    if (*p == L'"') {
+        ++p;
+        while (*p && *p != L'"') val.push_back(*p++);
+    } else {
+        while (*p && *p != L' ' && *p != L'\t') val.push_back(*p++);
+    }
+    val = SanitizeProfileName(val);
+    if (!val.empty() && _wcsicmp(val.c_str(), L"Default") != 0) {
+        g_profileName = val;
+    }
+}
+
+static void ParseCommandLineStartupUrl(const wchar_t* cmdLine) {
+    if (!cmdLine) return;
+    const wchar_t* p = cmdLine;
+    while (*p) {
+        while (*p == L' ' || *p == L'\t') ++p;
+        if (!*p) break;
+        std::wstring tok;
+        if (*p == L'"') {
+            ++p;
+            while (*p && *p != L'"') tok.push_back(*p++);
+            if (*p == L'"') ++p;
+        } else {
+            while (*p && *p != L' ' && *p != L'\t') tok.push_back(*p++);
+        }
+        if (!tok.empty() && tok.rfind(L"--", 0) != 0) {
+            g_startupUrl = tok;
+            break;
+        }
+    }
+}
+
+static void DiscoverProfiles() {
+    g_profileNames.clear();
+    g_profileNames.push_back(L"Default");
+
+    std::wstring pattern = GetProfilesRootDir() + L"\\*";
+    WIN32_FIND_DATAW fd = {};
+    HANDLE hFind = FindFirstFileW(pattern.c_str(), &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                std::wstring name = fd.cFileName;
+                if (name != L"." && name != L".." && _wcsicmp(name.c_str(), L"Default") != 0) {
+                    std::wstring safe = SanitizeProfileName(name);
+                    if (!safe.empty()) g_profileNames.push_back(safe);
+                }
+            }
+        } while (FindNextFileW(hFind, &fd) && g_profileNames.size() < 32);
+        FindClose(hFind);
+    }
+
+    bool foundActive = false;
+    for (const auto& n : g_profileNames) {
+        if (_wcsicmp(n.c_str(), g_profileName.c_str()) == 0) {
+            foundActive = true;
+            break;
+        }
+    }
+    if (!foundActive && !g_profileName.empty()) {
+        g_profileNames.push_back(g_profileName);
+    }
 }
 
 static BrowserTab* GetActiveTab() {
@@ -269,11 +396,18 @@ static void SyncActiveTabChrome() {
     BrowserTab* tab = GetActiveTab();
     if (!tab) return;
 
-    SetWindowTextW(g_hUrl, tab->url.c_str());
+    if (g_addrMode == 1 && tab->url.rfind(L"crummysearch:", 0) == 0) {
+        SetWindowTextW(g_hUrl, tab->url.substr(13).c_str());
+    } else {
+        SetWindowTextW(g_hUrl, tab->url.c_str());
+    }
 
     std::wstring winTitle = tab->title.empty() ? L"Crummium 98" : tab->title;
     if (winTitle.find(L"Crummium 98") == std::wstring::npos) {
         winTitle += L" - Crummium 98";
+    }
+    if (_wcsicmp(g_profileName.c_str(), L"Default") != 0) {
+        winTitle = L"[" + g_profileName + L"] " + winTitle;
     }
     SetWindowTextW(g_hMain, winTitle.c_str());
 
@@ -547,6 +681,27 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
         Polygon(hdc, star, 10);
         SelectObject(hdc, op); SelectObject(hdc, ob);
         DeleteObject(pen); DeleteObject(br);
+    } else if (id == IDC_BTN_PROFILES) {
+        /* Classic Win98 User Profile silhouette (zero-bloat folder-isolated profile) */
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(0, 48, 112));
+        HBRUSH headBr = CreateSolidBrush(RGB(248, 208, 168));
+        HBRUSH bodyBr = CreateSolidBrush(_wcsicmp(g_profileName.c_str(), L"Default") == 0
+                                             ? RGB(32, 96, 184)
+                                             : RGB(0, 144, 128));
+        HGDIOBJ op = SelectObject(hdc, pen);
+        HGDIOBJ ob = SelectObject(hdc, bodyBr);
+        POINT torso[5] = {
+            { x + 2, y + 14 }, { x + 3, y + 9 }, { x + 13, y + 9 },
+            { x + 14, y + 14 }, { x + 2, y + 14 }
+        };
+        Polygon(hdc, torso, 5);
+        SelectObject(hdc, headBr);
+        Ellipse(hdc, x + 5, y + 1, x + 11, y + 8);
+        SelectObject(hdc, op); SelectObject(hdc, ob);
+        DeleteObject(pen); DeleteObject(headBr); DeleteObject(bodyBr);
+        if (_wcsicmp(g_profileName.c_str(), L"Default") != 0) {
+            fillRectColor(x + 11, y + 2, 4, 4, RGB(255, 212, 32));
+        }
     } else if (id == IDC_BTN_GPU) {
         for (int p = 3; p <= 11; p += 3) {
             fillRectColor(x + p, y + 1, 2, 2, RGB(128, 128, 128));
@@ -556,6 +711,25 @@ static void DrawToolbarIconGdi(HDC hdc, int id, int x, int y) {
         }
         fillRectColor(x + 3, y + 3, 10, 10, g_gpuEnabled ? RGB(0, 160, 48) : RGB(64, 72, 80));
         fillRectColor(x + 5, y + 5, 6, 6, g_gpuEnabled ? RGB(144, 255, 144) : RGB(192, 192, 160));
+    } else if (id == IDC_BTN_TRIMRAM) {
+        /* Classic Win98 RAM Stick with gold contact pins + cyan/gold trim sparkle */
+        fillRectColor(x + 1, y + 4, 14, 7, RGB(0, 136, 56));
+        HPEN bp = CreatePen(PS_SOLID, 1, RGB(0, 64, 24));
+        HGDIOBJ op = SelectObject(hdc, bp);
+        HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, x + 1, y + 4, x + 15, y + 11);
+        SelectObject(hdc, op); SelectObject(hdc, ob);
+        DeleteObject(bp);
+        /* Two dark DRAM chips */
+        fillRectColor(x + 3, y + 5, 4, 4, RGB(36, 40, 48));
+        fillRectColor(x + 9, y + 5, 4, 4, RGB(36, 40, 48));
+        /* Gold edge connector pins */
+        for (int px = 2; px <= 12; px += 2) {
+            fillRectColor(x + px, y + 11, 1, 3, RGB(224, 184, 32));
+        }
+        /* Crisp down-trim sparkle arrow above stick */
+        fillRectColor(x + 7, y + 0, 2, 3, RGB(0, 168, 243));
+        fillRectColor(x + 6, y + 2, 4, 1, RGB(0, 168, 243));
     } else if (id == IDC_BTN_SUSPEND) {
         BrowserTab* act = GetActiveTab();
         bool activeSuspended = act && act->isSuspended;
@@ -632,6 +806,7 @@ static void LoadLinksFromDisk() {
             { L"BibleGateway.com",  L"https://www.biblegateway.com" },
             { L"afr.net",           L"https://afr.net" },
             { L"Fox News",          L"https://www.foxnews.com" },
+            { L"Beard Cage",        L"https://www.youtube.com/watch?v=wYi24D9lHqc" },
             { L"Win98 SE Server",   L"about:win98-server" }
         };
         SaveLinksToDisk();
@@ -653,6 +828,39 @@ static void UpdateMenuChecks() {
         CheckMenuItem(g_hToolsMenu, IDM_TOOLS_SUSPEND,   MF_BYCOMMAND | (actSuspended    ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(g_hToolsMenu, IDM_TOOLS_AUTOSLEEP, MF_BYCOMMAND | (g_autoSleepTabs ? MF_CHECKED : MF_UNCHECKED));
     }
+}
+
+static void RebuildProfilesMenu() {
+    if (!g_hProfMenu) return;
+    DiscoverProfiles();
+    while (GetMenuItemCount(g_hProfMenu) > 0) {
+        DeleteMenu(g_hProfMenu, 0, MF_BYPOSITION);
+    }
+
+    std::wstring hdr = L"Active Profile: " + g_profileName + L" (1 in RAM)";
+    AppendMenuW(g_hProfMenu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, hdr.c_str());
+    AppendMenuW(g_hProfMenu, MF_SEPARATOR, 0, nullptr);
+
+    for (size_t i = 0; i < g_profileNames.size() && i < 32; ++i) {
+        bool isCur = (_wcsicmp(g_profileNames[i].c_str(), g_profileName.c_str()) == 0);
+        std::wstring label = g_profileNames[i];
+        if (!isCur) label += L"  (Switch)";
+        AppendMenuW(g_hProfMenu, MF_STRING | (isCur ? MF_CHECKED : MF_UNCHECKED),
+                    IDM_PROF_BASE + (UINT)i, label.c_str());
+    }
+
+    HMENU hSubWin = CreatePopupMenu();
+    for (size_t i = 0; i < g_profileNames.size() && i < 32; ++i) {
+        AppendMenuW(hSubWin, MF_STRING, IDM_PROF_WIN_BASE + (UINT)i, g_profileNames[i].c_str());
+    }
+
+    AppendMenuW(g_hProfMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(g_hProfMenu, MF_STRING, IDM_PROF_NEW, L"&Create New Profile...");
+    AppendMenuW(g_hProfMenu, MF_POPUP, (UINT_PTR)hSubWin, L"Open Profile in &New Window");
+    AppendMenuW(g_hProfMenu, MF_STRING, IDM_PROF_OPEN_DIR, L"&Open Current Profile Folder");
+    bool canDelete = (_wcsicmp(g_profileName.c_str(), L"Default") != 0);
+    AppendMenuW(g_hProfMenu, MF_STRING | (canDelete ? MF_ENABLED : (MF_DISABLED | MF_GRAYED)),
+                IDM_PROF_DEL_CUR, L"&Delete Current Profile...");
 }
 
 static void RebuildFavoritesMenu() {
@@ -725,7 +933,9 @@ static void BuildMainMenuBar(HWND hwnd) {
     AppendMenuW(g_hViewMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(g_hViewMenu, MF_STRING, IDM_VIEW_SOURCE,    L"View Page &Source");
 
-    g_hFavMenu = CreatePopupMenu();
+    g_hFavMenu  = CreatePopupMenu();
+    g_hProfMenu = CreatePopupMenu();
+    RebuildProfilesMenu();
 
     g_hToolsMenu = CreatePopupMenu();
     AppendMenuW(g_hToolsMenu, MF_STRING, IDM_TOOLS_GPU,       L"&Enable Hardware GPU (Relaunch)");
@@ -747,6 +957,7 @@ static void BuildMainMenuBar(HWND hwnd) {
     AppendMenuW(g_hMenu, MF_POPUP, (UINT_PTR)hEdit,        L"&Edit");
     AppendMenuW(g_hMenu, MF_POPUP, (UINT_PTR)g_hViewMenu,  L"&View");
     AppendMenuW(g_hMenu, MF_POPUP, (UINT_PTR)g_hFavMenu,   L"F&avorites");
+    AppendMenuW(g_hMenu, MF_POPUP, (UINT_PTR)g_hProfMenu,  L"&Profiles");
     AppendMenuW(g_hMenu, MF_POPUP, (UINT_PTR)g_hToolsMenu, L"&Tools");
     AppendMenuW(g_hMenu, MF_POPUP, (UINT_PTR)hHelp,        L"&Help");
 
@@ -764,14 +975,25 @@ static void UpdateStatusBar(const wchar_t* msg) {
     }
 
     CH98_RamSnapshot snap = CH98_MeasureFullRamTree(g_wv2RootPid);
-    wchar_t ramBuf[200];
-    swprintf(ramBuf, 200,
-             L"Tabs: %zu (%d sleeping) | Shell: %lu.%lu MB | Engine: %lu.%lu MB (%lu procs) | Total: %lu.%lu MB",
-             g_tabs.size(), sleepingCount,
-             snap.guiShellKB / 1024, (snap.guiShellKB % 1024) / 102,
-             snap.engineTreeKB / 1024, (snap.engineTreeKB % 1024) / 102,
-             snap.processCount,
-             snap.totalKB / 1024, (snap.totalKB % 1024) / 102);
+    wchar_t ramBuf[240];
+    if (_wcsicmp(g_profileName.c_str(), L"Default") != 0) {
+        swprintf(ramBuf, 240,
+                 L"Profile: %ls | Tabs: %zu (%d zZ) | Shell: %lu.%lu MB | Engine: %lu.%lu MB (%lu) | Total: %lu.%lu MB",
+                 g_profileName.c_str(),
+                 g_tabs.size(), sleepingCount,
+                 snap.guiShellKB / 1024, (snap.guiShellKB % 1024) / 102,
+                 snap.engineTreeKB / 1024, (snap.engineTreeKB % 1024) / 102,
+                 snap.processCount,
+                 snap.totalKB / 1024, (snap.totalKB % 1024) / 102);
+    } else {
+        swprintf(ramBuf, 240,
+                 L"Tabs: %zu (%d sleeping) | Shell: %lu.%lu MB | Engine: %lu.%lu MB (%lu procs) | Total: %lu.%lu MB",
+                 g_tabs.size(), sleepingCount,
+                 snap.guiShellKB / 1024, (snap.guiShellKB % 1024) / 102,
+                 snap.engineTreeKB / 1024, (snap.engineTreeKB % 1024) / 102,
+                 snap.processCount,
+                 snap.totalKB / 1024, (snap.totalKB % 1024) / 102);
+    }
     SendMessageW(g_hStatus, SB_SETTEXTW, 1, (LPARAM)ramBuf);
 }
 
@@ -783,28 +1005,31 @@ static void LayoutWindow(HWND hwnd) {
     int y = 2;
 
     /* Row 1: Classic Windows 98 Standard Graphical Icon Buttons */
-    HWND stdBtns[8] = { g_hBack, g_hFwd, g_hStop, g_hReload, g_hHome, g_hFav, g_hGpu, g_hSuspend };
-    for (int i = 0; i < 8; ++i) {
+    HWND stdBtns[10] = {
+        g_hBack, g_hFwd, g_hStop, g_hReload, g_hHome,
+        g_hFav, g_hProfiles, g_hGpu, g_hTrimRam, g_hSuspend
+    };
+    for (int i = 0; i < 10; ++i) {
         ShowWindow(stdBtns[i], g_showStdBar ? SW_SHOW : SW_HIDE);
     }
     if (g_showStdBar) {
         int x = 3;
-        int widths[8] = { 48, 52, 46, 52, 48, 58, 54, 48 };
-        for (int i = 0; i < 8; ++i) {
+        int widths[10] = { 46, 50, 44, 50, 46, 56, 54, 54, 58, 46 };
+        for (int i = 0; i < 10; ++i) {
             MoveWindow(stdBtns[i], x, y, widths[i], 34, TRUE);
             x += widths[i] + 2;
-            if (i == 4 || i == 5) x += 6;
+            if (i == 4 || i == 6) x += 6; /* Classic visual separator gaps */
         }
         y += STD_BAR_H;
     }
 
-    /* Row 2: Address Bar */
+    /* Row 2: Address / CrummySearch Bar */
     int ax = 4;
-    MoveWindow(g_hAddrLbl, ax, y + 4, 48, 16, TRUE); ax += 50;
-    int urlW = w - ax - 44;
+    MoveWindow(g_hAddrMode, ax, y + 1, 104, 120, TRUE); ax += 108;
+    int urlW = w - ax - 60;
     if (urlW < 80) urlW = 80;
     MoveWindow(g_hUrl, ax, y + 2, urlW, 20, TRUE); ax += urlW + 3;
-    MoveWindow(g_hGo,  ax, y + 2, 38,   20, TRUE);
+    MoveWindow(g_hGo,  ax, y + 2, 54,   20, TRUE);
     y += ADDR_H;
 
     /* Row 3: Optional Links Bar under the Address Bar */
@@ -917,6 +1142,7 @@ static void ShowBuiltInStartPageForTab(BrowserTab* tab) {
         L"<a href='https://www.biblegateway.com'>BibleGateway.com</a>"
         L"<a href='https://afr.net'>afr.net</a>"
         L"<a href='https://www.foxnews.com'>Fox News</a>"
+        L"<a href='https://www.youtube.com/watch?v=wYi24D9lHqc'>Beard Cage</a>"
         L"</p></div>"
         L"<p style='font-size:13px;'><b>Zero-Bloat Tabs:</b> Press <b>Ctrl+T</b> (or click <b>+</b>) for a new tab, <b>Ctrl+W</b> or middle-click to close. Silent background tabs automatically go to sleep (<b>[zZ]</b>) after 10 seconds to free RAM &amp; CPU while tabs playing audio stay awake.</p>"
         L"<div class='foot'>Licensed under <b>GNU GPL v3.0 (GPL-3.0-or-later)</b> &mdash; Copyright (C) 2026 Andrew D. Harris &lt;andrew2325@gmail.com&gt; with the help of Gemini!</div>"
@@ -1061,6 +1287,120 @@ static void SleepAllBackgroundTabsNow() {
     }
 }
 
+struct CrummySearchJob {
+    uint64_t          tabId       = 0;
+    uint64_t          searchSeq   = 0;
+    std::string       queryUtf8;
+    int               engineIndex = 0;
+    int               page        = 1;
+    CH98_SearchResult result;
+};
+
+static DWORD WINAPI CrummySearchWorkerProc(LPVOID param) {
+    CrummySearchJob* job = (CrummySearchJob*)param;
+    if (!job) return 0;
+    CH98_RunCrummySearch(job->queryUtf8, job->engineIndex, job->page, job->result);
+    if (!g_hMain || !PostMessageW(g_hMain, WM_APP_CRUMMY_SEARCH_DONE, 0, (LPARAM)job)) {
+        delete job;
+    }
+    return 0;
+}
+
+static void StartCrummySearchForTab(BrowserTab* tab, const std::wstring& query, int engineIndex, int page) {
+    if (!tab) return;
+    std::wstring cleanQuery = TrimW(query);
+    if (cleanQuery.empty()) return;
+
+    if (engineIndex < 0 || engineIndex >= CH98_CS_ENGINE_COUNT) engineIndex = 0;
+    if (page < 1) page = 1;
+    g_crummyEngine = engineIndex;
+
+    if (tab == GetActiveTab() && tab->isSuspended) {
+        ResumeTab(tab, true);
+    }
+
+    tab->searchSeq = ++g_nextSearchSeq;
+    tab->url       = L"crummysearch:" + cleanQuery;
+    tab->title     = L"CrummySearch: " + cleanQuery;
+
+    if (!tab->webview) {
+        tab->pendingUrl = tab->url;
+        return;
+    }
+
+    std::wstring engW = CH98_Utf8ToWide(CH98_CS_ENGINE_LABELS[engineIndex]);
+    std::wstring qEsc = CH98_Utf8ToWide(CH98_HtmlEscapeUtf8(CH98_WideToUtf8(cleanQuery)));
+    std::wstring loadingHtml =
+        L"<!doctype html><html><head><meta charset='utf-8'><title>CrummySearch...</title>"
+        L"<style>body{font-family:Tahoma,Arial,sans-serif;background:#c0c0c0;margin:28px;font-size:12px;}"
+        L".box{max-width:520px;margin:40px auto;background:#ffffff;border:2px outset #fff;padding:16px;}"
+        L".hdr{background:#000080;color:#fff;padding:6px 10px;font-weight:bold;margin:-16px -16px 12px -16px;}"
+        L"</style></head><body><div class='box'>"
+        L"<div class='hdr'>CrummySearch &mdash; Direct WinINet Search</div>"
+        L"<p><b>Query:</b> " + qEsc + L"</p>"
+        L"<p><b>Engine:</b> " + engW + L" (Page " + std::to_wstring(page) + L")</p>"
+        L"<p style='color:#444;'>Contacting engines directly over WinINet HTTPS (zero backend server, ~5.2 KB grid)...</p>"
+        L"</div></body></html>";
+    tab->webview->NavigateToString(loadingHtml.c_str());
+
+    if (tab == GetActiveTab()) {
+        SyncActiveTabChrome();
+        std::wstring st = L"CrummySearch (" + engW + L"): Searching \"" + cleanQuery + L"\"...";
+        UpdateStatusBar(st.c_str());
+    }
+    InvalidateTabBar(g_hMain);
+
+    CrummySearchJob* job = new CrummySearchJob();
+    job->tabId       = tab->id;
+    job->searchSeq   = tab->searchSeq;
+    job->queryUtf8   = CH98_WideToUtf8(cleanQuery);
+    job->engineIndex = engineIndex;
+    job->page        = page;
+
+    HANDLE hThread = CreateThread(nullptr, 0, CrummySearchWorkerProc, job, 0, nullptr);
+    if (hThread) {
+        CloseHandle(hThread);
+    } else {
+        delete job;
+        UpdateStatusBar(L"CrummySearch failed to start worker thread");
+    }
+}
+
+static bool TryHandleCrummySearchUrl(BrowserTab* tab, const std::wstring& uri) {
+    static const wchar_t* kPrefix = L"https://crummysearch.local/search";
+    if (uri.rfind(kPrefix, 0) != 0) return false;
+
+    std::string utf8 = CH98_WideToUtf8(uri);
+    size_t qPos = utf8.find('?');
+    if (qPos == std::string::npos) return true;
+
+    std::string qs = utf8.substr(qPos + 1);
+    std::string queryVal;
+    int engineVal = g_crummyEngine;
+    int pageVal   = 1;
+
+    size_t start = 0;
+    while (start <= qs.size()) {
+        size_t amp = qs.find('&', start);
+        std::string pair = (amp == std::string::npos) ? qs.substr(start) : qs.substr(start, amp - start);
+        size_t eq = pair.find('=');
+        if (eq != std::string::npos) {
+            std::string k = pair.substr(0, eq);
+            std::string v = CH98_CsUrlDecode(pair.substr(eq + 1));
+            if (k == "q") queryVal = v;
+            else if (k == "engine") engineVal = atoi(v.c_str());
+            else if (k == "page") pageVal = atoi(v.c_str());
+        }
+        if (amp == std::string::npos) break;
+        start = amp + 1;
+    }
+
+    if (!queryVal.empty()) {
+        StartCrummySearchForTab(tab, CH98_Utf8ToWide(queryVal), engineVal, pageVal);
+    }
+    return true;
+}
+
 static void NavigateTab(BrowserTab* tab, const wchar_t* rawUrl) {
     if (!tab || !rawUrl || !rawUrl[0]) return;
     std::wstring url = TrimW(rawUrl);
@@ -1069,6 +1409,14 @@ static void NavigateTab(BrowserTab* tab, const wchar_t* rawUrl) {
     if (tab == GetActiveTab() && tab->isSuspended) {
         ResumeTab(tab, true);
     }
+
+    if (url.rfind(L"crummysearch:", 0) == 0) {
+        StartCrummySearchForTab(tab, url.substr(13), g_crummyEngine, 1);
+        return;
+    }
+
+    /* Cancel any pending CrummySearch result when navigating away */
+    tab->searchSeq = ++g_nextSearchSeq;
 
     if (url == L"about:home") {
         ShowBuiltInStartPageForTab(tab);
@@ -1195,13 +1543,19 @@ static void CreateNewTab(HWND hwnd, const std::wstring& initialUrl, bool activat
                             LPWSTR uri = nullptr;
                             if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
                                 std::wstring u(uri);
+                                CoTaskMemFree(uri);
+                                if (u.rfind(L"https://crummysearch.local/search", 0) == 0) {
+                                    args->put_Cancel(TRUE);
+                                    TryHandleCrummySearchUrl(cur, u);
+                                    return S_OK;
+                                }
                                 if (u.rfind(L"data:", 0) != 0 && u != L"about:blank") {
+                                    cur->searchSeq = ++g_nextSearchSeq;
                                     cur->url = u;
                                     if (cur == GetActiveTab()) {
-                                        SetWindowTextW(g_hUrl, uri);
+                                        SetWindowTextW(g_hUrl, u.c_str());
                                     }
                                 }
-                                CoTaskMemFree(uri);
                             }
                             if (cur == GetActiveTab()) UpdateStatusBar(L"Opening page...");
                             return S_OK;
@@ -1344,16 +1698,192 @@ static void CloseTab(HWND hwnd, int idx) {
     UpdateStatusBar(L"Tab closed - RAM trimmed");
 }
 
-static void RelaunchWithGpu(HWND hwnd, bool enableGpu, bool closeCurrent) {
+static void RelaunchApp(HWND hwnd, bool enableGpu, const std::wstring& profileName, bool closeCurrent) {
     wchar_t exePath[MAX_PATH] = { 0 };
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    std::wstring cmd = std::wstring(L"\"") + exePath + L"\"" + (enableGpu ? L" --enable-gpu" : L"");
+    std::wstring cmd = std::wstring(L"\"") + exePath + L"\"";
+    if (enableGpu) cmd += L" --enable-gpu";
+    if (!profileName.empty() && _wcsicmp(profileName.c_str(), L"Default") != 0) {
+        cmd += L" --profile=\"" + profileName + L"\"";
+    }
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi = {};
     if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         if (closeCurrent) DestroyWindow(hwnd);
+    }
+}
+
+struct ProfileDlgState {
+    HWND edit = nullptr;
+    bool accepted = false;
+    bool done = false;
+    std::wstring result;
+};
+
+static LRESULT CALLBACK ProfileDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    ProfileDlgState* st = (ProfileDlgState*)GetWindowLongPtrW(dlg, GWLP_USERDATA);
+    switch (msg) {
+        case WM_CREATE: {
+            CREATESTRUCTW* cs = (CREATESTRUCTW*)lp;
+            st = (ProfileDlgState*)cs->lpCreateParams;
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)st);
+            CH98_ForceWin98Decorations(dlg);
+
+            HWND lbl = CreateWindowExW(0, L"STATIC",
+                L"New profile name (stored cleanly in its own folder):",
+                WS_CHILD | WS_VISIBLE | SS_LEFT,
+                14, 14, 286, 18, dlg, nullptr, GetModuleHandleW(nullptr), nullptr);
+            SendMessageW(lbl, WM_SETFONT, (WPARAM)g_hFont, TRUE);
+
+            st->edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                14, 38, 286, 22, dlg, (HMENU)IDC_DLG_PROF_EDIT, GetModuleHandleW(nullptr), nullptr);
+            SendMessageW(st->edit, WM_SETFONT, (WPARAM)g_hFont, TRUE);
+            CH98_ForceWin98Decorations(st->edit);
+
+            HWND btnOk = CreateWindowExW(0, L"BUTTON", L"Create && Switch",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                114, 72, 108, 24, dlg, (HMENU)IDC_DLG_PROF_OK, GetModuleHandleW(nullptr), nullptr);
+            SendMessageW(btnOk, WM_SETFONT, (WPARAM)g_hFont, TRUE);
+            CH98_ForceWin98Decorations(btnOk);
+
+            HWND btnCancel = CreateWindowExW(0, L"BUTTON", L"Cancel",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                228, 72, 72, 24, dlg, (HMENU)IDC_DLG_PROF_CANCEL, GetModuleHandleW(nullptr), nullptr);
+            SendMessageW(btnCancel, WM_SETFONT, (WPARAM)g_hFont, TRUE);
+            CH98_ForceWin98Decorations(btnCancel);
+
+            SetFocus(st->edit);
+            return 0;
+        }
+        case WM_COMMAND:
+            if (LOWORD(wp) == IDC_DLG_PROF_OK && st) {
+                wchar_t buf[64] = { 0 };
+                GetWindowTextW(st->edit, buf, 64);
+                std::wstring clean = SanitizeProfileName(buf);
+                if (clean.empty() || _wcsicmp(clean.c_str(), L"Default") == 0) {
+                    MessageBoxW(dlg,
+                        L"Please enter a valid profile name (letters, numbers, spaces, - or _; not 'Default').",
+                        L"New Profile", MB_OK | MB_ICONWARNING);
+                    SetFocus(st->edit);
+                    return 0;
+                }
+                st->result = clean;
+                st->accepted = true;
+                st->done = true;
+                DestroyWindow(dlg);
+                return 0;
+            }
+            if (LOWORD(wp) == IDC_DLG_PROF_CANCEL && st) {
+                st->done = true;
+                DestroyWindow(dlg);
+                return 0;
+            }
+            break;
+        case WM_CLOSE:
+            if (st) st->done = true;
+            DestroyWindow(dlg);
+            return 0;
+    }
+    return DefWindowProcW(dlg, msg, wp, lp);
+}
+
+static bool ShowNewProfileDialog(HWND parent, std::wstring& outName) {
+    static bool registered = false;
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    if (!registered) {
+        WNDCLASSEXW wc = { sizeof(wc) };
+        wc.lpfnWndProc   = ProfileDlgProc;
+        wc.hInstance     = hInst;
+        wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_3DFACE + 1);
+        wc.lpszClassName = L"Crummium98ProfileDlg";
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+
+    RECT prc;
+    GetWindowRect(parent, &prc);
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    RECT rc = { 0, 0, 314, 110 };
+    AdjustWindowRect(&rc, style, FALSE);
+    int dw = rc.right - rc.left;
+    int dh = rc.bottom - rc.top;
+    int dx = prc.left + ((prc.right - prc.left) - dw) / 2;
+    int dy = prc.top  + ((prc.bottom - prc.top) - dh) / 2;
+
+    ProfileDlgState st;
+    EnableWindow(parent, FALSE);
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"Crummium98ProfileDlg",
+                               L"Create Crummium 98 Profile", style,
+                               dx, dy, dw, dh, parent, nullptr, hInst, &st);
+    ShowWindow(dlg, SW_SHOW);
+    UpdateWindow(dlg);
+
+    MSG msg;
+    while (!st.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN) {
+            if (msg.wParam == VK_RETURN) {
+                SendMessageW(dlg, WM_COMMAND, IDC_DLG_PROF_OK, 0);
+                continue;
+            }
+            if (msg.wParam == VK_ESCAPE) {
+                SendMessageW(dlg, WM_COMMAND, IDC_DLG_PROF_CANCEL, 0);
+                continue;
+            }
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    EnableWindow(parent, TRUE);
+    SetForegroundWindow(parent);
+    if (st.accepted) {
+        outName = st.result;
+        return true;
+    }
+    return false;
+}
+
+static void DeleteCurrentProfileAndSwitchToDefault(HWND hwnd) {
+    if (_wcsicmp(g_profileName.c_str(), L"Default") == 0) return;
+    std::wstring dir = GetActiveProfileDir();
+    std::wstring prompt =
+        L"Delete profile \"" + g_profileName + L"\" and all of its cookies, sessions, and links?\n\n"
+        L"Folder: " + dir + L"\n\nCrummium 98 will switch back to the Default profile.";
+    if (MessageBoxW(hwnd, prompt.c_str(), L"Delete Profile", MB_YESNO | MB_ICONWARNING) != IDYES) {
+        return;
+    }
+
+    /* Schedule folder removal right after WebView2 exits & releases file handles */
+    std::wstring cmd = L"cmd.exe /c \"ping 127.0.0.1 -n 3 >nul & rmdir /s /q \"" + dir + L"\"\"";
+    STARTUPINFOW si = { sizeof(si) };
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    if (CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                       nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    RelaunchApp(hwnd, g_gpuEnabled, L"Default", true);
+}
+
+static void TrimRamNow() {
+    CH98_RamSnapshot before = CH98_MeasureFullRamTree(g_wv2RootPid);
+    CH98_TrimWorkingSetTree(g_wv2RootPid);
+    CH98_RamSnapshot after = CH98_MeasureFullRamTree(g_wv2RootPid);
+
+    if (before.totalKB > after.totalKB + 256) {
+        DWORD savedKB = before.totalKB - after.totalKB;
+        wchar_t msg[128];
+        swprintf(msg, 128, L"Trimmed RAM (reclaimed %lu.%lu MB)",
+                 savedKB / 1024, (savedKB % 1024) / 102);
+        UpdateStatusBar(msg);
+    } else {
+        UpdateStatusBar(L"RAM working sets trimmed");
     }
 }
 
@@ -1399,7 +1929,11 @@ static void InitStrippedWebEngine(HWND hwnd) {
 
     std::wstring exeDir        = GetExeDir();
     std::wstring fixedWin7Path = exeDir + L"\\WebView2_Win7_Fixed109";
-    std::wstring profilePath   = exeDir + L"\\profile";
+    std::wstring profilePath   = GetActiveProfileDir();
+    if (_wcsicmp(g_profileName.c_str(), L"Default") != 0) {
+        CreateDirectoryW(GetProfilesRootDir().c_str(), nullptr);
+        CreateDirectoryW(profilePath.c_str(), nullptr);
+    }
     const wchar_t* runtimeDir  = (GetFileAttributesW(fixedWin7Path.c_str()) != INVALID_FILE_ATTRIBUTES)
                                      ? fixedWin7Path.c_str()
                                      : nullptr;
@@ -1419,7 +1953,7 @@ static void InitStrippedWebEngine(HWND hwnd) {
                 }
                 g_env = env;
                 LayoutWindow(hwnd);
-                CreateNewTab(hwnd, L"about:home", true);
+                CreateNewTab(hwnd, g_startupUrl.empty() ? L"about:home" : g_startupUrl, true);
                 return S_OK;
             }).Get());
 }
@@ -1454,20 +1988,26 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             };
 
             /* Standard Win98 Graphical Icon Toolbar Buttons */
-            g_hBack    = mkIconBtn(L"Back", IDC_BTN_BACK);
-            g_hFwd     = mkIconBtn(L"Forward", IDC_BTN_FWD);
-            g_hStop    = mkIconBtn(L"Stop", IDC_BTN_STOP);
-            g_hReload  = mkIconBtn(L"Refresh", IDC_BTN_RELOAD);
-            g_hHome    = mkIconBtn(L"Home", IDC_BTN_HOME);
-            g_hFav     = mkIconBtn(L"Favorites", IDC_BTN_FAV);
-            g_hGpu     = mkIconBtn(g_gpuEnabled ? L"GPU:On" : L"GPU:Off", IDC_BTN_GPU);
-            g_hSuspend = mkIconBtn(L"Sleep", IDC_BTN_SUSPEND);
+            g_hBack     = mkIconBtn(L"Back", IDC_BTN_BACK);
+            g_hFwd      = mkIconBtn(L"Forward", IDC_BTN_FWD);
+            g_hStop     = mkIconBtn(L"Stop", IDC_BTN_STOP);
+            g_hReload   = mkIconBtn(L"Refresh", IDC_BTN_RELOAD);
+            g_hHome     = mkIconBtn(L"Home", IDC_BTN_HOME);
+            g_hFav      = mkIconBtn(L"Favorites", IDC_BTN_FAV);
+            g_hProfiles = mkIconBtn(L"Profiles", IDC_BTN_PROFILES);
+            g_hGpu      = mkIconBtn(g_gpuEnabled ? L"GPU:On" : L"GPU:Off", IDC_BTN_GPU);
+            g_hTrimRam  = mkIconBtn(L"Trim RAM", IDC_BTN_TRIMRAM);
+            g_hSuspend  = mkIconBtn(L"Sleep", IDC_BTN_SUSPEND);
 
-            /* Address & Links Bar Controls */
-            g_hAddrLbl = CreateWindowExW(0, L"STATIC", L"Address:",
-                WS_CHILD | WS_VISIBLE | SS_LEFT,
-                0, 0, 0, 0, hwnd, (HMENU)IDC_LBL_ADDR, GetModuleHandleW(nullptr), nullptr);
-            SendMessageW(g_hAddrLbl, WM_SETFONT, (WPARAM)g_hFont, TRUE);
+            /* Address / CrummySearch Mode Dropdown & URL/Search Input */
+            g_hAddrMode = CreateWindowExW(0, L"COMBOBOX", nullptr,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                0, 0, 104, 120, hwnd, (HMENU)IDC_COMBO_ADDR_MODE, GetModuleHandleW(nullptr), nullptr);
+            SendMessageW(g_hAddrMode, WM_SETFONT, (WPARAM)g_hFont, TRUE);
+            SendMessageW(g_hAddrMode, CB_ADDSTRING, 0, (LPARAM)L"Address");
+            SendMessageW(g_hAddrMode, CB_ADDSTRING, 0, (LPARAM)L"CrummySearch");
+            SendMessageW(g_hAddrMode, CB_SETCURSEL, 0, 0);
+            CH98_ForceWin98Decorations(g_hAddrMode);
 
             g_hUrl = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"about:home",
                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
@@ -1554,7 +2094,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetClientRect(hwnd, &rc);
 
             /* Top-right Win98 ants-and-cookie emblem */
-            if (g_showStdBar && g_hAppIconSm && rc.right > 460) {
+            if (g_showStdBar && g_hAppIconSm && rc.right > 580) {
                 RECT badge = { rc.right - 34, 4, rc.right - 4, 34 };
                 DrawEdge(hdc, &badge, EDGE_SUNKEN, BF_RECT);
                 DrawIconEx(hdc, rc.right - 27, 11, g_hAppIconSm, 16, 16, 0, nullptr, DI_NORMAL);
@@ -1615,9 +2155,58 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
 
+        case WM_INITMENUPOPUP:
+            if ((HMENU)wp == g_hProfMenu) {
+                RebuildProfilesMenu();
+                return 0;
+            }
+            break;
+
+        case WM_APP_CRUMMY_SEARCH_DONE: {
+            CrummySearchJob* job = (CrummySearchJob*)lp;
+            if (!job) return 0;
+            BrowserTab* t = FindTabById(job->tabId);
+            if (t && t->webview && t->searchSeq == job->searchSeq) {
+                std::wstring html = CH98_BuildCrummySearchHtml(job->result);
+                t->webview->NavigateToString(html.c_str());
+                std::wstring qW = CH98_Utf8ToWide(job->result.queryUtf8);
+                t->title = L"CrummySearch: " + qW;
+                if (t == GetActiveTab()) {
+                    SyncActiveTabChrome();
+                    std::wstring engW = CH98_Utf8ToWide(CH98_CS_ENGINE_LABELS[job->result.engineIndex]);
+                    wchar_t st[256];
+                    swprintf(st, 256, L"CrummySearch (%ls): %d results (Page %d)",
+                             engW.c_str(), job->result.itemCount, job->result.page);
+                    UpdateStatusBar(st);
+                }
+                InvalidateTabBar(hwnd);
+            }
+            delete job;
+            return 0;
+        }
+
         case WM_COMMAND: {
-            int id = LOWORD(wp);
+            int id   = LOWORD(wp);
+            int code = HIWORD(wp);
             BrowserTab* act = GetActiveTab();
+
+            if (id == IDC_COMBO_ADDR_MODE && code == CBN_SELCHANGE) {
+                int sel = (int)SendMessageW(g_hAddrMode, CB_GETCURSEL, 0, 0);
+                g_addrMode = (sel == 1) ? 1 : 0;
+                SetWindowTextW(g_hGo, (g_addrMode == 1) ? L"Search" : L"Go");
+                if (g_addrMode == 1) {
+                    if (act && act->url.rfind(L"crummysearch:", 0) == 0) {
+                        SetWindowTextW(g_hUrl, act->url.substr(13).c_str());
+                    }
+                    UpdateStatusBar(L"CrummySearch mode: type a query and press Enter (direct WinINet multi-engine search)");
+                } else {
+                    if (act) SetWindowTextW(g_hUrl, act->url.c_str());
+                    UpdateStatusBar(L"Address mode: type a URL and press Enter");
+                }
+                SetFocus(g_hUrl);
+                SendMessageW(g_hUrl, EM_SETSEL, 0, -1);
+                return 0;
+            }
 
             /* Dynamic Links bar buttons */
             if (id >= IDC_LINK_BASE && id < IDC_LINK_BASE + (int)g_links.size()) {
@@ -1627,6 +2216,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             /* Dynamic Favorites menu items */
             if (id >= IDM_FAV_BASE && id < IDM_FAV_BASE + (int)g_links.size()) {
                 if (act) NavigateTab(act, g_links[id - IDM_FAV_BASE].url.c_str());
+                return 0;
+            }
+            /* Dynamic Profile switch items (zero-bloat: switches to 1 active profile in RAM) */
+            if (id >= IDM_PROF_BASE && id < IDM_PROF_BASE + (int)g_profileNames.size()) {
+                const std::wstring& target = g_profileNames[id - IDM_PROF_BASE];
+                if (_wcsicmp(target.c_str(), g_profileName.c_str()) != 0) {
+                    RelaunchApp(hwnd, g_gpuEnabled, target, true);
+                }
+                return 0;
+            }
+            /* Dynamic Profile open-in-new-window items */
+            if (id >= IDM_PROF_WIN_BASE && id < IDM_PROF_WIN_BASE + (int)g_profileNames.size()) {
+                const std::wstring& target = g_profileNames[id - IDM_PROF_WIN_BASE];
+                RelaunchApp(hwnd, g_gpuEnabled, target, false);
                 return 0;
             }
 
@@ -1653,7 +2256,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     SendMessageW(g_hUrl, EM_SETSEL, 0, -1);
                     return 0;
                 case IDM_FILE_NEW_WIN:
-                    RelaunchWithGpu(hwnd, g_gpuEnabled, false);
+                    RelaunchApp(hwnd, g_gpuEnabled, g_profileName, false);
                     return 0;
                 case IDM_FILE_PRINT:
                     if (act && act->webview) act->webview->ExecuteScript(L"window.print();", nullptr);
@@ -1695,12 +2298,43 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     TrackPopupMenu(g_hFavMenu, TPM_LEFTALIGN | TPM_TOPALIGN, brc.left, brc.bottom, 0, hwnd, nullptr);
                     return 0;
                 }
-                case IDC_BTN_GO: {
-                    wchar_t url[2048] = { 0 };
-                    GetWindowTextW(g_hUrl, url, 2048);
-                    if (act) NavigateTab(act, url);
+                case IDC_BTN_PROFILES: {
+                    RebuildProfilesMenu();
+                    RECT brc;
+                    GetWindowRect(g_hProfiles, &brc);
+                    TrackPopupMenu(g_hProfMenu, TPM_LEFTALIGN | TPM_TOPALIGN, brc.left, brc.bottom, 0, hwnd, nullptr);
                     return 0;
                 }
+                case IDC_BTN_GO: {
+                    wchar_t input[2048] = { 0 };
+                    GetWindowTextW(g_hUrl, input, 2048);
+                    std::wstring trimmed = TrimW(input);
+                    if (act && !trimmed.empty()) {
+                        if (g_addrMode == 1) {
+                            StartCrummySearchForTab(act, trimmed, g_crummyEngine, 1);
+                        } else {
+                            NavigateTab(act, trimmed.c_str());
+                        }
+                    }
+                    return 0;
+                }
+
+                /* Profiles Menu Actions */
+                case IDM_PROF_NEW: {
+                    std::wstring newName;
+                    if (ShowNewProfileDialog(hwnd, newName)) {
+                        CreateDirectoryW(GetProfilesRootDir().c_str(), nullptr);
+                        CreateDirectoryW((GetProfilesRootDir() + L"\\" + newName).c_str(), nullptr);
+                        RelaunchApp(hwnd, g_gpuEnabled, newName, true);
+                    }
+                    return 0;
+                }
+                case IDM_PROF_OPEN_DIR:
+                    ShellExecuteW(hwnd, L"explore", GetActiveProfileDir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    return 0;
+                case IDM_PROF_DEL_CUR:
+                    DeleteCurrentProfileAndSwitchToDefault(hwnd);
+                    return 0;
 
                 /* Edit Menu */
                 case IDM_EDIT_CUT:
@@ -1793,7 +2427,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 /* Tools Menu */
                 case IDC_BTN_GPU:
                 case IDM_TOOLS_GPU:
-                    RelaunchWithGpu(hwnd, !g_gpuEnabled, true);
+                    RelaunchApp(hwnd, !g_gpuEnabled, g_profileName, true);
+                    return 0;
+                case IDC_BTN_TRIMRAM:
+                case IDM_TOOLS_TRIMRAM:
+                    TrimRamNow();
                     return 0;
                 case IDC_BTN_SUSPEND:
                 case IDM_TOOLS_SUSPEND:
@@ -1816,13 +2454,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case IDM_TOOLS_SLEEPBG:
                     SleepAllBackgroundTabsNow();
                     return 0;
-                case IDM_TOOLS_TRIMRAM:
-                    CH98_TrimWorkingSetTree(g_wv2RootPid);
-                    UpdateStatusBar(L"Process working sets trimmed");
-                    return 0;
                 case IDM_TOOLS_PREFS: {
                     std::wstring msgText =
                         L"Crummium 98 Preferences\n\n"
+                        L"- Active Profile: " + g_profileName + L" (zero-bloat folder isolation)\n"
+                        L"- Profile Data Folder:\n  " + GetActiveProfileDir() + L"\n"
                         L"- Hardware GPU Mode: " + std::wstring(g_gpuEnabled ? L"Enabled (--enable-gpu)" : L"Disabled (Low-RAM Software)") + L"\n"
                         L"- Auto-Sleep Background Tabs: " + std::wstring(g_autoSleepTabs ? L"Enabled (after 10s idle; audio tabs stay awake)" : L"Disabled") + L"\n"
                         L"- Renderer Process Cap: 2 processes (shared across all tabs)\n"
@@ -1880,6 +2516,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
     if (lpCmdLine && wcsstr(lpCmdLine, L"--enable-gpu") != nullptr) {
         g_gpuEnabled = true;
     }
+    ParseCommandLineProfile(lpCmdLine);
+    ParseCommandLineStartupUrl(lpCmdLine);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_BAR_CLASSES };

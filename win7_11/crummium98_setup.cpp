@@ -32,6 +32,8 @@
 #define IDC_CHK_FIREWALL    206
 #define IDC_CHK_AUTOSTART   207
 #define IDC_CHK_SHORTCUTS   208
+#define IDC_EDIT_LICENSE    213
+#define IDC_CHK_ACCEPT_GPL  214
 #define IDC_PROGRESS        209
 #define IDC_STATUS_TEXT     210
 #define IDC_BTN_INSTALL     211
@@ -46,6 +48,8 @@ static HWND  g_hChkServer    = nullptr;
 static HWND  g_hChkFirewall  = nullptr;
 static HWND  g_hChkAutostart = nullptr;
 static HWND  g_hChkShortcuts = nullptr;
+static HWND  g_hEditLicense  = nullptr;
+static HWND  g_hChkAcceptGpl = nullptr;
 static HWND  g_hProgress     = nullptr;
 static HWND  g_hStatus       = nullptr;
 static HWND  g_hBtnInstall   = nullptr;
@@ -60,21 +64,79 @@ static bool EnsureDirectoryExists(const std::wstring& dir) {
     return (res == ERROR_SUCCESS || res == ERROR_ALREADY_EXISTS || res == ERROR_FILE_EXISTS);
 }
 
-static bool ExtractResourceOrSibling(HINSTANCE hInst, int resId, const wchar_t* siblingName, const std::wstring& destPath) {
+static bool IsCrummiumRunning() {
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe = { 0 };
+    pe.dwSize = sizeof(pe);
+    bool found = false;
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"crummium98.exe") == 0) {
+                found = true;
+                break;
+            }
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+    return found;
+}
+
+static void CloseRunningCrummiumProcesses() {
+    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (hSnap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe = { 0 };
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(hSnap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"crummium98.exe") == 0) {
+                HANDLE hProc = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pe.th32ProcessID);
+                if (hProc) {
+                    TerminateProcess(hProc, 0);
+                    WaitForSingleObject(hProc, 3000);
+                    CloseHandle(hProc);
+                }
+            }
+        } while (Process32NextW(hSnap, &pe));
+    }
+    CloseHandle(hSnap);
+    Sleep(250);
+}
+
+static bool ExtractResourceOrSibling(HINSTANCE hInst, int resId, const wchar_t* siblingName,
+                                     const std::wstring& destPath, DWORD* outErr = nullptr,
+                                     bool* outResFound = nullptr) {
+    if (outErr) *outErr = ERROR_SUCCESS;
+    if (outResFound) *outResFound = false;
+
     HRSRC hRes = FindResourceW(hInst, MAKEINTRESOURCEW(resId), RT_RCDATA);
     if (hRes) {
+        if (outResFound) *outResFound = true;
         HGLOBAL hMem = LoadResource(hInst, hRes);
         DWORD sz = SizeofResource(hInst, hRes);
         const void* data = hMem ? LockResource(hMem) : nullptr;
         if (data && sz > 0) {
-            HANDLE hFile = CreateFileW(destPath.c_str(), GENERIC_WRITE, 0, nullptr,
-                                       CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (hFile != INVALID_HANDLE_VALUE) {
-                DWORD written = 0;
-                BOOL ok = WriteFile(hFile, data, sz, &written, nullptr);
-                CloseHandle(hFile);
-                if (ok && written == sz) return true;
+            DWORD lastErr = ERROR_SUCCESS;
+            for (int attempt = 0; attempt < 6; ++attempt) {
+                HANDLE hFile = CreateFileW(destPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hFile != INVALID_HANDLE_VALUE) {
+                    DWORD written = 0;
+                    BOOL ok = WriteFile(hFile, data, sz, &written, nullptr);
+                    lastErr = ok ? ERROR_SUCCESS : GetLastError();
+                    CloseHandle(hFile);
+                    if (ok && written == sz) return true;
+                } else {
+                    lastErr = GetLastError();
+                }
+                if (lastErr == ERROR_SHARING_VIOLATION || lastErr == ERROR_ACCESS_DENIED) {
+                    Sleep(250);
+                } else {
+                    break;
+                }
             }
+            if (outErr) *outErr = lastErr;
+            return false;
         }
     }
     /* Fallback: copy from the same folder as Crummium98Setup.exe if built without .rc resources */
@@ -83,7 +145,11 @@ static bool ExtractResourceOrSibling(HINSTANCE hInst, int resId, const wchar_t* 
     wchar_t* slash = wcsrchr(exeDir, L'\\');
     if (slash) *(slash + 1) = L'\0';
     std::wstring src = std::wstring(exeDir) + siblingName;
-    return CopyFileW(src.c_str(), destPath.c_str(), FALSE) != FALSE;
+    if (CopyFileW(src.c_str(), destPath.c_str(), FALSE) != FALSE) {
+        return true;
+    }
+    if (outErr) *outErr = GetLastError();
+    return false;
 }
 
 static bool CreateShortcut(const std::wstring& lnkPath, const std::wstring& targetPath,
@@ -198,6 +264,11 @@ static int RunUninstaller(bool quiet) {
         }
     }
 
+    /* 0. Close any running Crummium 98 windows so files aren't locked */
+    if (IsCrummiumRunning()) {
+        CloseRunningCrummiumProcesses();
+    }
+
     /* 1. Remove Desktop, Start Menu, and Startup shortcuts */
     std::wstring desktop = GetSpecialDir(CSIDL_DESKTOPDIRECTORY);
     if (!desktop.empty()) {
@@ -221,6 +292,7 @@ static int RunUninstaller(bool quiet) {
         DeleteFileW((installDir + L"\\LICENSE.txt").c_str());
         DeleteFileW((installDir + L"\\links.ini").c_str());
         DeleteDirectoryRecursive(installDir + L"\\profile");
+        DeleteDirectoryRecursive(installDir + L"\\profiles");
     }
 
     /* 3. Remove Windows Add or Remove Programs registry entry */
@@ -249,15 +321,77 @@ static int RunUninstaller(bool quiet) {
     return 0;
 }
 
+static std::wstring LoadEmbeddedLicenseText(HINSTANCE hInst) {
+    std::string utf8;
+    HRSRC hRes = FindResourceW(hInst, MAKEINTRESOURCEW(IDR_LICENSE_TXT), RT_RCDATA);
+    if (hRes) {
+        HGLOBAL hMem = LoadResource(hInst, hRes);
+        DWORD sz = SizeofResource(hInst, hRes);
+        const char* data = hMem ? (const char*)LockResource(hMem) : nullptr;
+        if (data && sz > 0) {
+            utf8.assign(data, sz);
+        }
+    }
+    if (utf8.empty()) {
+        utf8 =
+            "GNU GENERAL PUBLIC LICENSE Version 3 (GPL-3.0-or-later)\n\n"
+            "Crummium 98: The Crummiest Browser Ever Made!\n"
+            "Copyright (C) 2026 Andrew D. Harris <andrew2325@gmail.com> with the help of Gemini!\n\n"
+            "This program is free software: you can redistribute it and/or modify it under the terms of\n"
+            "the GNU General Public License as published by the Free Software Foundation, either version 3\n"
+            "of the License, or (at your option) any later version.\n\n"
+            "This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;\n"
+            "without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n"
+            "See https://www.gnu.org/licenses/gpl-3.0.txt for the complete license text.";
+    }
+
+    /* Normalize LF to CRLF for Win32 multiline EDIT control */
+    std::string crlf;
+    crlf.reserve(utf8.size() + 512);
+    for (size_t i = 0; i < utf8.size(); ++i) {
+        if (utf8[i] == '\n' && (i == 0 || utf8[i - 1] != '\r')) {
+            crlf.push_back('\r');
+        }
+        crlf.push_back(utf8[i]);
+    }
+
+    int needed = MultiByteToWideChar(CP_UTF8, 0, crlf.c_str(), (int)crlf.size(), nullptr, 0);
+    if (needed <= 0) return L"GNU General Public License v3.0 (GPL-3.0-or-later)";
+    std::wstring wide((size_t)needed, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, crlf.c_str(), (int)crlf.size(), &wide[0], needed);
+    return wide;
+}
+
 static void SyncCheckboxStates() {
-    bool browserOn = (SendMessageW(g_hChkBrowser, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    bool serverOn  = (SendMessageW(g_hChkServer,  BM_GETCHECK, 0, 0) == BST_CHECKED);
+    bool browserOn   = (SendMessageW(g_hChkBrowser,   BM_GETCHECK, 0, 0) == BST_CHECKED);
+    bool serverOn    = (SendMessageW(g_hChkServer,    BM_GETCHECK, 0, 0) == BST_CHECKED);
+    bool acceptedGpl = (g_hChkAcceptGpl && SendMessageW(g_hChkAcceptGpl, BM_GETCHECK, 0, 0) == BST_CHECKED);
     EnableWindow(g_hChkGpuLink,   browserOn ? TRUE : FALSE);
     EnableWindow(g_hChkFirewall,  serverOn  ? TRUE : FALSE);
     EnableWindow(g_hChkAutostart, serverOn  ? TRUE : FALSE);
+    if (g_hBtnInstall) {
+        EnableWindow(g_hBtnInstall, (acceptedGpl && (browserOn || serverOn)) ? TRUE : FALSE);
+    }
+    if (g_hStatus) {
+        if (!acceptedGpl) {
+            SetWindowTextW(g_hStatus, L"Please read and accept the GNU GPL v3.0 license agreement to enable Install.");
+        } else if (!browserOn && !serverOn) {
+            SetWindowTextW(g_hStatus, L"Select at least one component above to enable Install.");
+        } else {
+            SetWindowTextW(g_hStatus, L"Ready to install Crummium 98 (GNU GPL v3.0 accepted).");
+        }
+    }
 }
 
 static void RunInstallation(HWND hwnd) {
+    bool acceptedGpl   = (g_hChkAcceptGpl && SendMessageW(g_hChkAcceptGpl, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (!acceptedGpl) {
+        MessageBoxW(hwnd,
+            L"You must accept the terms of the GNU General Public License v3.0 before installing Crummium 98.",
+            L"Crummium 98 Setup — License Required", MB_ICONWARNING);
+        return;
+    }
+
     bool wantBrowser   = (SendMessageW(g_hChkBrowser,   BM_GETCHECK, 0, 0) == BST_CHECKED);
     bool wantGpuLink   = (SendMessageW(g_hChkGpuLink,   BM_GETCHECK, 0, 0) == BST_CHECKED) && wantBrowser;
     bool wantServer    = (SendMessageW(g_hChkServer,    BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -299,11 +433,41 @@ static void RunInstallation(HWND hwnd) {
     std::wstring serverBat  = installDir + L"\\start_win98_server.bat";
 
     if (wantBrowser) {
+        if (IsCrummiumRunning()) {
+            int closeAns = MessageBoxW(hwnd,
+                L"Crummium 98 is currently running and locks crummium98.exe.\n\n"
+                L"Close running Crummium 98 windows automatically to install/update?",
+                L"Crummium 98 Setup", MB_YESNO | MB_ICONQUESTION);
+            if (closeAns != IDYES) {
+                SetStatus(L"Installation cancelled (close Crummium 98 first).", 0);
+                EnableWindow(g_hBtnInstall, TRUE);
+                return;
+            }
+            SetStatus(L"Closing running Crummium 98 windows...", 20);
+            CloseRunningCrummiumProcesses();
+        }
+
         SetStatus(L"Installing Crummium 98 Browser (crummium98.exe)...", 30);
-        if (!ExtractResourceOrSibling(hInst, IDR_CRUMMIUM_EXE, L"crummium98.exe", browserExe)) {
-            MessageBoxW(hwnd,
-                L"Could not extract crummium98.exe.\nEnsure crummium98_setup.rc was linked or place crummium98.exe next to Setup.",
-                L"Crummium 98 Setup", MB_ICONERROR);
+        DWORD writeErr = ERROR_SUCCESS;
+        bool resFound = false;
+        if (!ExtractResourceOrSibling(hInst, IDR_CRUMMIUM_EXE, L"crummium98.exe", browserExe, &writeErr, &resFound)) {
+            std::wstring errMsg;
+            if (resFound && writeErr == ERROR_SHARING_VIOLATION) {
+                errMsg = L"crummium98.exe is still open or locked by another program.\n"
+                         L"Please close all Crummium 98 windows and click Install Now again.";
+            } else if (resFound && writeErr == ERROR_ACCESS_DENIED) {
+                errMsg = L"Access denied while writing crummium98.exe (Windows Error 5).\n"
+                         L"Close Crummium 98, choose a user-writable folder, or run Setup as Administrator.";
+            } else if (resFound) {
+                wchar_t buf[160];
+                wsprintfW(buf, L"Could not write crummium98.exe (Windows Error %lu).\n"
+                               L"Verify the folder is writable and not locked by antivirus.", writeErr);
+                errMsg = buf;
+            } else {
+                errMsg = L"Could not extract crummium98.exe (embedded resource missing).\n"
+                         L"Ensure crummium98_setup.rc was linked or place crummium98.exe next to Setup.";
+            }
+            MessageBoxW(hwnd, errMsg.c_str(), L"Crummium 98 Setup", MB_ICONERROR);
             EnableWindow(g_hBtnInstall, TRUE);
             return;
         }
@@ -411,36 +575,50 @@ static LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             };
 
             /* Install Folder Group */
-            mkCtrl(L"BUTTON", L"Installation Folder", BS_GROUPBOX, 0, 14, 64, 476, 56, 0, true);
+            mkCtrl(L"BUTTON", L"Installation Folder", BS_GROUPBOX, 0, 14, 62, 476, 54, 0, true);
             std::wstring defaultDir = GetSpecialDir(CSIDL_LOCAL_APPDATA);
             defaultDir = defaultDir.empty() ? L"C:\\Crummium98" : (defaultDir + L"\\Crummium98");
-            g_hDir = mkCtrl(L"EDIT", defaultDir.c_str(), ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 26, 86, 372, 22, IDC_EDIT_DIR);
-            mkCtrl(L"BUTTON", L"Browse...", BS_PUSHBUTTON, 0, 406, 85, 72, 24, IDC_BTN_BROWSE);
+            g_hDir = mkCtrl(L"EDIT", defaultDir.c_str(), ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 26, 82, 372, 22, IDC_EDIT_DIR);
+            mkCtrl(L"BUTTON", L"Browse...", BS_PUSHBUTTON, 0, 406, 81, 72, 24, IDC_BTN_BROWSE);
 
             /* Select Components Group */
-            mkCtrl(L"BUTTON", L"Select Components to Install", BS_GROUPBOX, 0, 14, 128, 476, 166, 0, true);
-            g_hChkBrowser   = mkCtrl(L"BUTTON", L"Crummium 98 Browser (crummium98.exe for Windows 7-11)", BS_AUTOCHECKBOX, 0, 28, 150, 448, 20, IDC_CHK_BROWSER, true);
-            g_hChkGpuLink   = mkCtrl(L"BUTTON", L"Also add Start Menu shortcut with GPU acceleration (--enable-gpu)", BS_AUTOCHECKBOX, 0, 46, 172, 430, 18, IDC_CHK_GPU_LINK);
-            g_hChkServer    = mkCtrl(L"BUTTON", L"Install Win98 SE Companion Proxy Server (for serving a separate Win98 SE PC)", BS_AUTOCHECKBOX, 0, 28, 198, 448, 20, IDC_CHK_SERVER, true);
-            g_hChkFirewall  = mkCtrl(L"BUTTON", L"Open Windows Firewall TCP ports 3000 & 8080 for LAN Win98 SE access (UAC)", BS_AUTOCHECKBOX, 0, 46, 220, 430, 18, IDC_CHK_FIREWALL);
-            g_hChkAutostart = mkCtrl(L"BUTTON", L"Auto-start Win98 SE Companion Server on Windows login", BS_AUTOCHECKBOX, 0, 46, 240, 430, 18, IDC_CHK_AUTOSTART);
-            g_hChkShortcuts = mkCtrl(L"BUTTON", L"Create Desktop and Start Menu shortcuts", BS_AUTOCHECKBOX, 0, 28, 266, 448, 20, IDC_CHK_SHORTCUTS);
+            mkCtrl(L"BUTTON", L"Select Components to Install", BS_GROUPBOX, 0, 14, 122, 476, 160, 0, true);
+            g_hChkBrowser   = mkCtrl(L"BUTTON", L"Crummium 98 Browser (crummium98.exe for Windows 7-11)", BS_AUTOCHECKBOX, 0, 28, 142, 448, 20, IDC_CHK_BROWSER, true);
+            g_hChkGpuLink   = mkCtrl(L"BUTTON", L"Also add Start Menu shortcut with GPU acceleration (--enable-gpu)", BS_AUTOCHECKBOX, 0, 46, 164, 430, 18, IDC_CHK_GPU_LINK);
+            g_hChkServer    = mkCtrl(L"BUTTON", L"Install Win98 SE Companion Proxy Server (for serving a separate Win98 SE PC)", BS_AUTOCHECKBOX, 0, 28, 188, 448, 20, IDC_CHK_SERVER, true);
+            g_hChkFirewall  = mkCtrl(L"BUTTON", L"Open Windows Firewall TCP ports 3000 & 8080 for LAN Win98 SE access (UAC)", BS_AUTOCHECKBOX, 0, 46, 210, 430, 18, IDC_CHK_FIREWALL);
+            g_hChkAutostart = mkCtrl(L"BUTTON", L"Auto-start Win98 SE Companion Server on Windows login", BS_AUTOCHECKBOX, 0, 46, 230, 430, 18, IDC_CHK_AUTOSTART);
+            g_hChkShortcuts = mkCtrl(L"BUTTON", L"Create Desktop and Start Menu shortcuts", BS_AUTOCHECKBOX, 0, 28, 254, 448, 20, IDC_CHK_SHORTCUTS);
 
-            SendMessageW(g_hChkBrowser,   BM_SETCHECK, BST_CHECKED, 0);
-            SendMessageW(g_hChkShortcuts, BM_SETCHECK, BST_CHECKED, 0);
-            SyncCheckboxStates();
+            /* GNU GPL v3.0 License Agreement Group (Required to Install) */
+            mkCtrl(L"BUTTON", L"License Agreement (GNU GPL v3.0 — Required)", BS_GROUPBOX, 0, 14, 288, 476, 164, 0, true);
+            g_hEditLicense = mkCtrl(L"EDIT", L"",
+                                    ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL | WS_TABSTOP,
+                                    WS_EX_CLIENTEDGE, 24, 308, 456, 112, IDC_EDIT_LICENSE);
+            SendMessageW(g_hEditLicense, EM_SETLIMITTEXT, (WPARAM)0x7FFFFFFE, 0);
+            std::wstring licText = LoadEmbeddedLicenseText(GetModuleHandleW(nullptr));
+            SetWindowTextW(g_hEditLicense, licText.c_str());
+
+            g_hChkAcceptGpl = mkCtrl(L"BUTTON",
+                                     L"I accept the terms of the GNU General Public License v3.0 (GPL-3.0-or-later)",
+                                     BS_AUTOCHECKBOX | WS_TABSTOP, 0, 24, 426, 456, 20, IDC_CHK_ACCEPT_GPL, true);
 
             /* Progress & Status */
-            g_hStatus = mkCtrl(L"STATIC", L"Ready to install Crummium 98 (GNU GPL v3.0 — Andrew D. Harris with Gemini!)",
-                               SS_LEFT, 0, 16, 304, 472, 18, IDC_STATUS_TEXT);
+            g_hStatus = mkCtrl(L"STATIC", L"Please read and accept the GNU GPL v3.0 license agreement to enable Install.",
+                               SS_LEFT, 0, 16, 460, 472, 18, IDC_STATUS_TEXT);
             g_hProgress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-                                          14, 324, 476, 18, hwnd, (HMENU)IDC_PROGRESS, GetModuleHandleW(nullptr), nullptr);
+                                          14, 480, 476, 18, hwnd, (HMENU)IDC_PROGRESS, GetModuleHandleW(nullptr), nullptr);
             CH98_ForceWin98Decorations(g_hProgress);
             SendMessageW(g_hProgress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
 
             /* Action Buttons */
-            g_hBtnInstall = mkCtrl(L"BUTTON", L"Install Now", BS_DEFPUSHBUTTON, 0, 296, 354, 100, 26, IDC_BTN_INSTALL, true);
-            mkCtrl(L"BUTTON", L"Exit", BS_PUSHBUTTON, 0, 404, 354, 86, 26, IDC_BTN_EXIT);
+            g_hBtnInstall = mkCtrl(L"BUTTON", L"Install Now", BS_DEFPUSHBUTTON, 0, 296, 510, 100, 26, IDC_BTN_INSTALL, true);
+            mkCtrl(L"BUTTON", L"Exit", BS_PUSHBUTTON, 0, 404, 510, 86, 26, IDC_BTN_EXIT);
+
+            SendMessageW(g_hChkBrowser,   BM_SETCHECK, BST_CHECKED, 0);
+            SendMessageW(g_hChkShortcuts, BM_SETCHECK, BST_CHECKED, 0);
+            SendMessageW(g_hChkAcceptGpl, BM_SETCHECK, BST_UNCHECKED, 0);
+            SyncCheckboxStates();
             return 0;
         }
 
@@ -471,6 +649,7 @@ static LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             switch (LOWORD(wp)) {
                 case IDC_CHK_BROWSER:
                 case IDC_CHK_SERVER:
+                case IDC_CHK_ACCEPT_GPL:
                     SyncCheckboxStates();
                     return 0;
 
@@ -532,7 +711,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR lpCmdLine, int nCmdShow) {
     RegisterClassExW(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT rc = { 0, 0, 504, 394 };
+    RECT rc = { 0, 0, 504, 550 };
     AdjustWindowRect(&rc, style, FALSE);
 
     HWND hwnd = CreateWindowExW(

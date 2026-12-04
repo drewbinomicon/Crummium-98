@@ -692,12 +692,13 @@ async function collectDirFilesForZip(
       continue;
     }
     const fullPath = path.join(absDir, dirent.name);
-    const zipPath = `${zipPrefix}/${dirent.name}`;
+    const zipPath = zipPrefix ? `${zipPrefix}/${dirent.name}` : dirent.name;
     if (dirent.isDirectory()) {
       await collectDirFilesForZip(fullPath, zipPath, out);
     } else if (dirent.isFile()) {
       let data = await fs.readFile(fullPath);
-      if (dirent.name.toLowerCase().endsWith('.bat')) {
+      const lowerName = dirent.name.toLowerCase();
+      if (lowerName.endsWith('.bat') || lowerName.endsWith('.ps1')) {
         data = Buffer.from(data.toString('utf8').replace(/\r?\n/g, '\r\n'), 'utf8');
       }
       out.push({ name: zipPath, data });
@@ -714,29 +715,188 @@ async function createApp() {
     res.json({ status: 'ok', engine: 'Crummium-98-Win7-11' });
   });
 
+  app.get('/api/download-icon-bmp', async (_req: Request, res: Response) => {
+    try {
+      const bmpPath = path.join(__dirname, 'win7_11', 'crummium98_icon.bmp');
+      const buf = await fs.readFile(bmpPath);
+      res.setHeader('Content-Type', 'image/bmp');
+      res.setHeader('Content-Disposition', 'attachment; filename="crummium98_icon.bmp"');
+      res.setHeader('Content-Length', String(buf.length));
+      res.send(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load crummium98_icon.bmp.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/download-build-script', async (req: Request, res: Response) => {
+    const rawType = typeof req.query.type === 'string' ? req.query.type.trim().toLowerCase() : 'ps1';
+    const isBat = rawType === 'bat';
+    try {
+      if (isBat) {
+        const scriptPath = path.join(__dirname, 'win7_11', 'build_win7_11.bat');
+        const rawText = await fs.readFile(scriptPath, 'utf8');
+        const crlfBuf = Buffer.from(rawText.replace(/\r?\n/g, '\r\n'), 'utf8');
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="build_win7_11.bat"');
+        res.setHeader('Content-Length', String(crlfBuf.length));
+        res.send(crlfBuf);
+        return;
+      }
+
+      // Build a 100% self-contained single-file PowerShell script that embeds all win7_11 sources,
+      // icons, .rc files, LICENSE, and build_win7_11.bat so it compiles directly from ANY folder!
+      const payloadEntries: ZipEntryInput[] = [];
+      await collectDirFilesForZip(path.join(__dirname, 'win7_11'), '', payloadEntries);
+      const payloadZip = createZipBuffer(payloadEntries);
+      const payloadB64 = payloadZip.toString('base64');
+      const wrappedB64 = payloadB64.replace(/.{1,120}/g, '$&\r\n').trimEnd();
+
+      const selfContainedPs1 = [
+        '<#',
+        '.SYNOPSIS',
+        '    Crummium 98: Self-Contained Visual Studio Community Builder (.PS1)',
+        '    License: GNU GPL v3.0 (GPL-3.0-or-later)',
+        '    Copyright (C) 2026 Andrew D. Harris <andrew2325@gmail.com> with the help of Gemini!',
+        '',
+        '.DESCRIPTION',
+        '    Run this single .ps1 file from ANY folder (including Downloads):',
+        '      powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\Crummium98_Build.ps1',
+        '    It unpacks all Crummium 98 C++ sources, icons, LICENSE, and build_win7_11.bat into',
+        '    .\\Crummium98_Build\\, loads Visual Studio Community (vcvars64.bat), downloads the',
+        '    WebView2 SDK if missing, and compiles crummium98.exe + Crummium98Setup.exe.',
+        '#>',
+        '[CmdletBinding()]',
+        'param(',
+        '    [switch]$NoPause,',
+        '    [string]$OutDir = ""',
+        ')',
+        '',
+        '$ErrorActionPreference = "Stop"',
+        '$baseDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }',
+        '$targetDir = if ($OutDir) { $OutDir } else { Join-Path $baseDir "Crummium98_Build" }',
+        '',
+        'Write-Host "=================================================================" -ForegroundColor Cyan',
+        'Write-Host "  Crummium 98: Self-Contained Visual Studio Community Builder    " -ForegroundColor Cyan',
+        'Write-Host "=================================================================" -ForegroundColor Cyan',
+        'Write-Host ""',
+        '',
+        '$EmbeddedZipBase64 = @\'',
+        wrappedB64,
+        '\'@',
+        '',
+        'try {',
+        '    Write-Host "[0/4] Unpacking Crummium 98 C++ sources, icons & build_win7_11.bat to: $targetDir" -ForegroundColor Yellow',
+        '    if (-not (Test-Path -LiteralPath $targetDir)) {',
+        '        New-Item -ItemType Directory -Path $targetDir -Force | Out-Null',
+        '    }',
+        '    $cleanB64 = $EmbeddedZipBase64 -replace "\\s+", ""',
+        '    $zipBytes = [System.Convert]::FromBase64String($cleanB64)',
+        '    $tmpZip = Join-Path ([System.IO.Path]::GetTempPath()) ("crummium98_src_" + [Guid]::NewGuid().ToString("N") + ".zip")',
+        '    try {',
+        '        [System.IO.File]::WriteAllBytes($tmpZip, $zipBytes)',
+        '        if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {',
+        '            Expand-Archive -LiteralPath $tmpZip -DestinationPath $targetDir -Force',
+        '        } else {',
+        '            Add-Type -AssemblyName System.IO.Compression.FileSystem',
+        '            $archive = [System.IO.Compression.ZipFile]::OpenRead($tmpZip)',
+        '            try {',
+        '                foreach ($entry in $archive.Entries) {',
+        '                    $destFile = Join-Path $targetDir $entry.FullName',
+        '                    $destParent = Split-Path -Parent $destFile',
+        '                    if ($destParent -and -not (Test-Path -LiteralPath $destParent)) {',
+        '                        New-Item -ItemType Directory -Path $destParent -Force | Out-Null',
+        '                    }',
+        '                    if (-not $entry.FullName.EndsWith("/")) {',
+        '                        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destFile, $true)',
+        '                    }',
+        '                }',
+        '            } finally {',
+        '                $archive.Dispose()',
+        '            }',
+        '        }',
+        '    } finally {',
+        '        Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue',
+        '    }',
+        '',
+        '    # Reuse an existing webview2 folder next to this script if present',
+        '    $siblingWv2 = Join-Path $baseDir "webview2"',
+        '    $targetWv2  = Join-Path $targetDir "webview2"',
+        '    if ((Test-Path -LiteralPath (Join-Path $siblingWv2 "build\\native\\include\\WebView2.h")) -and (-not (Test-Path -LiteralPath (Join-Path $targetWv2 "build\\native\\include\\WebView2.h")))) {',
+        '        Write-Host "[SDK] Reusing existing WebView2 SDK from $siblingWv2" -ForegroundColor Gray',
+        '    }',
+        '',
+        '    $innerBuildPs1 = Join-Path $targetDir "build_win7_11.ps1"',
+        '    if (-not (Test-Path -LiteralPath $innerBuildPs1)) {',
+        '        throw "Extraction succeeded, but build_win7_11.ps1 was missing inside $targetDir."',
+        '    }',
+        '',
+        '    if ($NoPause) {',
+        '        & $innerBuildPs1 -NoPause',
+        '    } else {',
+        '        & $innerBuildPs1 -NoPause',
+        '        if ($LASTEXITCODE -eq 0) {',
+        '            Write-Host ""',
+        '            Write-Host "All source files + build_win7_11.bat are saved in: $targetDir" -ForegroundColor Cyan',
+        '            Read-Host "Press Enter to exit"',
+        '        }',
+        '    }',
+        '    exit $LASTEXITCODE',
+        '}',
+        'catch {',
+        '    Write-Host ""',
+        '    Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red',
+        '    if (-not $NoPause) {',
+        '        Write-Host ""',
+        '        Read-Host "Press Enter to exit"',
+        '    }',
+        '    exit 1',
+        '}',
+        '',
+      ].join('\r\n');
+
+      const crlfBuf = Buffer.from(selfContainedPs1, 'utf8');
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="Crummium98_Build.ps1"');
+      res.setHeader('Content-Length', String(crlfBuf.length));
+      res.send(crlfBuf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to generate build script.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.get('/api/download-bundle', async (req: Request, res: Response) => {
     const rawKit = typeof req.query.kit === 'string' ? req.query.kit.trim().toLowerCase() : 'full';
-    const kit: 'full' | 'win7-11' | 'legacy98' =
-      rawKit === 'win7-11' || rawKit === 'legacy98' ? rawKit : 'full';
+    const kit: 'full' | 'win7-11' | 'legacy98' | 'ps1-bat' =
+      rawKit === 'win7-11' || rawKit === 'legacy98' || rawKit === 'ps1-bat' ? rawKit : 'full';
 
     try {
       const entries: ZipEntryInput[] = [];
       const rootFolder = 'Crummium98';
 
-      if (kit === 'full' || kit === 'win7-11') {
+      if (kit === 'ps1-bat') {
+        await collectDirFilesForZip(
+          path.join(__dirname, 'win7_11'),
+          rootFolder,
+          entries
+        );
+      } else if (kit === 'full' || kit === 'win7-11') {
         await collectDirFilesForZip(
           path.join(__dirname, 'win7_11'),
           `${rootFolder}/win7_11`,
           entries
         );
-        try {
-          const launcherText = await fs.readFile(path.join(__dirname, 'build_win7_11.bat'), 'utf8');
-          entries.push({
-            name: `${rootFolder}/build_win7_11.bat`,
-            data: Buffer.from(launcherText.replace(/\r?\n/g, '\r\n'), 'utf8'),
-          });
-        } catch {
-          // Optional root launcher
+        for (const rootLauncher of ['build_win7_11.bat', 'build_win7_11.ps1']) {
+          try {
+            const launcherText = await fs.readFile(path.join(__dirname, rootLauncher), 'utf8');
+            entries.push({
+              name: `${rootFolder}/${rootLauncher}`,
+              data: Buffer.from(launcherText.replace(/\r?\n/g, '\r\n'), 'utf8'),
+            });
+          } catch {
+            // Optional root launcher
+          }
         }
       }
 
@@ -748,11 +908,13 @@ async function createApp() {
         );
       }
 
-      // Include root README.md, LICENSE, and pixel-art graphic
+      // Include root README.md, LICENSE, and pixel-art graphic (without duplicating existing entries)
       for (const topFile of ['README.md', 'LICENSE']) {
+        const entryName = `${rootFolder}/${topFile}`;
+        if (entries.some((e) => e.name === entryName)) continue;
         try {
           const buf = await fs.readFile(path.join(__dirname, topFile));
-          entries.push({ name: `${rootFolder}/${topFile}`, data: buf });
+          entries.push({ name: entryName, data: buf });
         } catch {
           // Optional top-level file
         }
@@ -809,7 +971,9 @@ async function createApp() {
 
       const zipBuf = createZipBuffer(entries);
       const downloadName =
-        kit === 'win7-11'
+        kit === 'ps1-bat'
+          ? 'Crummium98-VSCommunity-PS1-BAT-Build.zip'
+          : kit === 'win7-11'
           ? 'Crummium98-Win7-11-Cpp-Bundle.zip'
           : kit === 'legacy98'
           ? 'Crummium98-Legacy-Win98-Bundle.zip'
@@ -887,51 +1051,333 @@ async function createApp() {
       return;
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6_000);
-    try {
-      const apiUrl = new URL('https://en.wikipedia.org/w/api.php');
-      apiUrl.searchParams.set('action', 'query');
-      apiUrl.searchParams.set('list', 'search');
-      apiUrl.searchParams.set('srsearch', query);
-      apiUrl.searchParams.set('srlimit', '10');
-      apiUrl.searchParams.set('format', 'json');
+    const rawEngine = Number.parseInt(String(req.query.engine ?? '0'), 10);
+    const engine = Number.isFinite(rawEngine) && rawEngine >= 0 && rawEngine <= 7 ? rawEngine : 0;
+    const rawPage = Number.parseInt(String(req.query.page ?? '1'), 10);
+    const page = Number.isFinite(rawPage) && rawPage >= 1 && rawPage <= 50 ? rawPage : 1;
 
-      const response = await fetch(apiUrl.toString(), {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Crummium98/1.0 (Ultra-Light Win7-11 Browser)',
-        },
+    interface CrummyItem {
+      rank: number;
+      source: string;
+      title: string;
+      url: string;
+      snippet: string;
+      wordcount?: number;
+      timestamp?: string;
+    }
+
+    const MAX_RESULTS = 10;
+    const results: CrummyItem[] = [];
+    const seenUrls = new Set<string>();
+    const addItem = (
+      source: string,
+      title: string,
+      url: string,
+      snippet: string,
+      extra?: { wordcount?: number; timestamp?: string }
+    ) => {
+      if (results.length >= MAX_RESULTS) return;
+      const cleanTitle = decodeHtmlEntities(stripTagsToText(title)).trim();
+      const cleanUrl = decodeHtmlEntities(url).trim();
+      if (!cleanTitle || !/^https?:\/\//i.test(cleanUrl) || seenUrls.has(cleanUrl)) return;
+      seenUrls.add(cleanUrl);
+      const cleanSnippet = decodeHtmlEntities(stripTagsToText(snippet)).trim() || cleanUrl;
+      results.push({
+        rank: (page - 1) * MAX_RESULTS + results.length + 1,
+        source,
+        title: cleanTitle.slice(0, 110),
+        url: cleanUrl.slice(0, 260),
+        snippet: cleanSnippet.slice(0, 190),
+        ...extra,
       });
-      if (!response.ok) {
-        throw new Error(`Search service returned HTTP ${response.status}.`);
-      }
+    };
 
-      const data = (await response.json()) as {
-        query?: {
-          search?: Array<{
-            title: string;
-            snippet: string;
-            wordcount: number;
-            timestamp: string;
+    const fetchWithTimeout = async (url: string, timeoutMs = 6000): Promise<string | null> => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const resp = await fetch(url, {
+          signal: ctrl.signal,
+          headers: {
+            'User-Agent': 'Crummium98/1.0 (CrummySearch Direct Multi-Engine)',
+            Accept: 'application/json, application/rss+xml, application/xml, text/xml, */*',
+          },
+        });
+        if (!resp.ok) return null;
+        return await resp.text();
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const parseRssItems = (xml: string, source: string, skipCount: number, maxAdd: number) => {
+      const itemRegex = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+      let m: RegExpExecArray | null;
+      let seen = 0;
+      let added = 0;
+      const extractTag = (block: string, tag: string): string => {
+        const r = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i');
+        const mm = block.match(r);
+        if (!mm) return '';
+        return mm[1].replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/i, '$1').trim();
+      };
+      while ((m = itemRegex.exec(xml)) !== null && added < maxAdd && results.length < MAX_RESULTS) {
+        const block = m[1];
+        const title = extractTag(block, 'title');
+        const link = extractTag(block, 'link');
+        const desc = extractTag(block, 'description');
+        if (!title || !link) continue;
+        if (seen < skipCount) {
+          seen++;
+          continue;
+        }
+        const before = results.length;
+        addItem(source, title, link, desc || title);
+        if (results.length > before) added++;
+        seen++;
+      }
+    };
+
+    const encodedQ = encodeURIComponent(query);
+
+    const fetchBingRss = async (maxAdd: number) => {
+      const first = (page - 1) * MAX_RESULTS + 1;
+      const xml = await fetchWithTimeout(
+        `https://www.bing.com/search?format=rss&q=${encodedQ}&first=${first}`
+      );
+      if (xml) parseRssItems(xml, 'Bing', 0, maxAdd);
+    };
+
+    const fetchGoogleNewsRss = async (maxAdd: number) => {
+      const xml = await fetchWithTimeout(
+        `https://news.google.com/rss/search?q=${encodedQ}&hl=en-US&gl=US&ceid=US:en`
+      );
+      if (xml) parseRssItems(xml, 'Google News', (page - 1) * maxAdd, maxAdd);
+    };
+
+    const fetchWikipedia = async (maxAdd: number) => {
+      const offset = (page - 1) * MAX_RESULTS;
+      const raw = await fetchWithTimeout(
+        `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodedQ}&srlimit=${maxAdd}&sroffset=${offset}&format=json`
+      );
+      if (!raw) return;
+      try {
+        const data = JSON.parse(raw) as {
+          query?: {
+            search?: Array<{
+              title: string;
+              snippet: string;
+              wordcount: number;
+              timestamp: string;
+            }>;
+          };
+        };
+        for (const item of data.query?.search ?? []) {
+          if (results.length >= MAX_RESULTS) break;
+          addItem(
+            'Wikipedia',
+            item.title,
+            `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, '_'))}`,
+            item.snippet || 'Wikipedia encyclopedia article',
+            { wordcount: item.wordcount, timestamp: item.timestamp }
+          );
+        }
+      } catch {
+        // Ignore parse failure
+      }
+    };
+
+    const fetchDuckDuckGo = async (maxAdd: number) => {
+      const raw = await fetchWithTimeout(
+        `https://api.duckduckgo.com/?q=${encodedQ}&format=json&no_html=1&skip_disambig=1`
+      );
+      if (!raw) return;
+      try {
+        const data = JSON.parse(raw) as {
+          Heading?: string;
+          AbstractText?: string;
+          AbstractURL?: string;
+          RelatedTopics?: Array<{
+            Text?: string;
+            FirstURL?: string;
+            Topics?: Array<{ Text?: string; FirstURL?: string }>;
           }>;
         };
-      };
+        let added = 0;
+        if (data.AbstractURL && (data.Heading || data.AbstractText)) {
+          addItem(
+            'DuckDuckGo',
+            data.Heading || query,
+            data.AbstractURL,
+            data.AbstractText || data.AbstractURL
+          );
+          added++;
+        }
+        const flat: Array<{ Text?: string; FirstURL?: string }> = [];
+        for (const t of data.RelatedTopics ?? []) {
+          if (t.FirstURL && t.Text) flat.push(t);
+          if (Array.isArray(t.Topics)) {
+            for (const sub of t.Topics) {
+              if (sub.FirstURL && sub.Text) flat.push(sub);
+            }
+          }
+        }
+        for (const t of flat) {
+          if (added >= maxAdd || results.length >= MAX_RESULTS) break;
+          const text = t.Text ?? '';
+          const sep = text.indexOf(' - ');
+          const title = sep > 0 ? text.slice(0, sep) : text.slice(0, 72);
+          const before = results.length;
+          addItem('DuckDuckGo', title, t.FirstURL ?? '', text);
+          if (results.length > before) added++;
+        }
+      } catch {
+        // Ignore parse failure
+      }
+    };
 
-      const results = (data.query?.search ?? []).map((item) => ({
-        title: item.title,
-        snippet: stripTagsToText(item.snippet),
-        wordcount: item.wordcount,
-        timestamp: item.timestamp,
-        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, '_'))}`,
-      }));
+    const fetchArchiveOrg = async (maxAdd: number) => {
+      const raw = await fetchWithTimeout(
+        `https://archive.org/advancedsearch.php?q=${encodedQ}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=description&rows=${maxAdd}&page=${page}&output=json`
+      );
+      if (!raw) return;
+      try {
+        const data = JSON.parse(raw) as {
+          response?: {
+            docs?: Array<{
+              identifier?: string;
+              title?: string | string[];
+              description?: string | string[];
+            }>;
+          };
+        };
+        for (const doc of data.response?.docs ?? []) {
+          if (results.length >= MAX_RESULTS) break;
+          if (!doc.identifier) continue;
+          const title = Array.isArray(doc.title) ? doc.title[0] : doc.title || doc.identifier;
+          const desc = Array.isArray(doc.description)
+            ? doc.description[0]
+            : doc.description || 'Internet Archive item';
+          addItem(
+            'Archive.org',
+            title,
+            `https://archive.org/details/${encodeURIComponent(doc.identifier)}`,
+            desc
+          );
+        }
+      } catch {
+        // Ignore parse failure
+      }
+    };
 
-      res.json({ query, results });
+    const fetchGitHub = async (maxAdd: number) => {
+      const raw = await fetchWithTimeout(
+        `https://api.github.com/search/repositories?q=${encodedQ}&sort=stars&order=desc&per_page=${maxAdd}&page=${page}`
+      );
+      if (!raw) return;
+      try {
+        const data = JSON.parse(raw) as {
+          items?: Array<{
+            full_name?: string;
+            html_url?: string;
+            description?: string | null;
+          }>;
+        };
+        for (const item of data.items ?? []) {
+          if (results.length >= MAX_RESULTS) break;
+          if (!item.full_name || !item.html_url) continue;
+          addItem(
+            'GitHub',
+            item.full_name,
+            item.html_url,
+            item.description || 'Open-source GitHub repository'
+          );
+        }
+      } catch {
+        // Ignore parse failure
+      }
+    };
+
+    const fetchHackerNews = async (maxAdd: number) => {
+      const raw = await fetchWithTimeout(
+        `https://hn.algolia.com/api/v1/search?query=${encodedQ}&tags=story&hitsPerPage=${maxAdd}&page=${Math.max(0, page - 1)}`
+      );
+      if (!raw) return;
+      try {
+        const data = JSON.parse(raw) as {
+          hits?: Array<{
+            title?: string;
+            url?: string | null;
+            author?: string;
+            objectID?: string;
+          }>;
+        };
+        for (const hit of data.hits ?? []) {
+          if (results.length >= MAX_RESULTS) break;
+          if (!hit.title) continue;
+          const url =
+            hit.url ||
+            (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : '');
+          if (!url) continue;
+          addItem('Hacker News', hit.title, url, `Hacker News story by ${hit.author || 'user'}`);
+        }
+      } catch {
+        // Ignore parse failure
+      }
+    };
+
+    try {
+      switch (engine) {
+        case 0: // All Engines (Meta-Search)
+          await fetchBingRss(3);
+          await fetchGoogleNewsRss(3);
+          await fetchWikipedia(2);
+          await fetchHackerNews(2);
+          if (results.length < MAX_RESULTS) {
+            await fetchArchiveOrg(MAX_RESULTS - results.length);
+          }
+          break;
+        case 1: // Bing
+          await fetchBingRss(MAX_RESULTS);
+          if (results.length < MAX_RESULTS) {
+            await fetchWikipedia(MAX_RESULTS - results.length);
+          }
+          break;
+        case 2: // Google (News & Web)
+          await fetchGoogleNewsRss(MAX_RESULTS);
+          if (results.length < MAX_RESULTS) {
+            await fetchBingRss(MAX_RESULTS - results.length);
+          }
+          break;
+        case 3: // DuckDuckGo
+          await fetchDuckDuckGo(MAX_RESULTS);
+          if (results.length < MAX_RESULTS) {
+            await fetchBingRss(MAX_RESULTS - results.length);
+          }
+          if (results.length < MAX_RESULTS) {
+            await fetchWikipedia(MAX_RESULTS - results.length);
+          }
+          break;
+        case 4: // Wikipedia
+          await fetchWikipedia(MAX_RESULTS);
+          break;
+        case 5: // Internet Archive
+          await fetchArchiveOrg(MAX_RESULTS);
+          break;
+        case 6: // GitHub Repositories
+          await fetchGitHub(MAX_RESULTS);
+          break;
+        case 7: // Hacker News
+          await fetchHackerNews(MAX_RESULTS);
+          break;
+      }
+
+      res.json({ query, engine, page, results });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Search failed.';
       res.status(502).json({ error: message });
-    } finally {
-      clearTimeout(timer);
     }
   });
 

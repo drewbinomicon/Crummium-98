@@ -1,18 +1,19 @@
 import React, { useState } from 'react';
 import { YOUTUBE_DEMO_VIDEOS } from '../data/nativeSourceKit';
-import type {
-  BrowserSettings,
-  ContentBlock,
-  FetchedPageData,
-  InlineRun,
-  RenderMode,
-  SearchResultItem,
-  YoutubeVideoInfo,
+import {
+  CRUMMY_SEARCH_ENGINES,
+  type BrowserSettings,
+  type ContentBlock,
+  type CrummySearchPayload,
+  type FetchedPageData,
+  type InlineRun,
+  type RenderMode,
+  type YoutubeVideoInfo,
 } from '../types/browser';
 
 interface WebPageViewProps {
   pageData: FetchedPageData | null;
-  searchResults: { query: string; results: SearchResultItem[] } | null;
+  searchResults: CrummySearchPayload | null;
   youtubeVideo: YoutubeVideoInfo | null;
   nativeBridgeSite: 'facebook' | 'youtube-home' | null;
   loading: boolean;
@@ -20,6 +21,7 @@ interface WebPageViewProps {
   url: string;
   settings: BrowserSettings;
   onNavigate: (url: string) => void;
+  onCrummySearch?: (query: string, engine: number, page: number) => void;
   onRetry: () => void;
   onHoverLink: (href: string | null) => void;
   onChangeRenderMode: (mode: RenderMode) => void;
@@ -84,6 +86,7 @@ export const WebPageView: React.FC<WebPageViewProps> = ({
   url,
   settings,
   onNavigate,
+  onCrummySearch,
   onRetry,
   onHoverLink,
   onChangeRenderMode,
@@ -91,6 +94,7 @@ export const WebPageView: React.FC<WebPageViewProps> = ({
 }) => {
   const [copiedSource, setCopiedSource] = useState(false);
   const [ytInput, setYtInput] = useState('');
+  const [csQueryDraft, setCsQueryDraft] = useState<string | null>(null);
 
   const fontClass =
     settings.pageFont === 'serif'
@@ -415,10 +419,10 @@ export const WebPageView: React.FC<WebPageViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('https://example.com')}
+              onClick={() => onNavigate('https://www.youtube.com/watch?v=wYi24D9lHqc')}
               className="win98-btn px-3 py-1 text-[12px]"
             >
-              Open example.com
+              Open Beard Cage
             </button>
           </div>
         </div>
@@ -427,60 +431,184 @@ export const WebPageView: React.FC<WebPageViewProps> = ({
   }
 
   if (searchResults) {
+    const activeEngine = searchResults.engine ?? 0;
+    const activePage = searchResults.page ?? 1;
+    const engineLabel = CRUMMY_SEARCH_ENGINES[activeEngine] ?? CRUMMY_SEARCH_ENGINES[0];
+    const runSearch = (q: string, engine: number, page: number) => {
+      const trimmed = q.trim();
+      if (!trimmed) return;
+      setCsQueryDraft(null);
+      if (onCrummySearch) {
+        onCrummySearch(trimmed, engine, page);
+      } else {
+        onNavigate(`crummysearch:${engine}:${page}:${trimmed}`);
+      }
+    };
+
     return (
-      <div className="h-full bg-white overflow-y-auto win98-scroll p-6 text-[#111111] selectable-text">
-        <div className="max-w-3xl mx-auto">
-          <div className="border-b border-[#c0c0c0] pb-3 mb-4 flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h1 className="text-[18px] font-bold text-[#000080]">
-                Crummium Web Search: {searchResults.query}
-              </h1>
-              <p className="text-[12px] text-[#555555]">
-                Showing {searchResults.results.length} lightweight Wikipedia results · Zero ads or tracking scripts
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('about:home')}
-              className="win98-btn px-2.5 py-1 text-[11px]"
+      <div className="h-full bg-white overflow-y-auto win98-scroll p-4 text-[#111111] selectable-text">
+        <div className="max-w-5xl mx-auto">
+          <div className="bg-[#000080] text-white px-3 py-1.5 border-2 border-outset border-[#dfdfdf] flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-[13px]">
+              CrummySearch — Direct Multi-Engine Search
+            </span>
+            <span className="text-[11px] opacity-90">
+              Zero Ads · ~5.2 KB Fixed Grid · Page {activePage}
+            </span>
+          </div>
+
+          <div className="bg-[#c0c0c0] win98-raised p-2 my-2 space-y-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                runSearch(csQueryDraft ?? searchResults.query, activeEngine, 1);
+              }}
+              className="flex flex-wrap items-center gap-1.5"
             >
-              Back to Start
-            </button>
+              <select
+                aria-label="CrummySearch engine"
+                value={activeEngine}
+                onChange={(e) =>
+                  runSearch(
+                    csQueryDraft ?? searchResults.query,
+                    Number.parseInt(e.target.value, 10) || 0,
+                    1
+                  )
+                }
+                className="win98-sunken h-[22px] bg-white text-[11px] px-1 text-black"
+              >
+                {CRUMMY_SEARCH_ENGINES.map((label, idx) => (
+                  <option key={label} value={idx}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={csQueryDraft ?? searchResults.query}
+                onChange={(e) => setCsQueryDraft(e.target.value)}
+                placeholder="Search across Bing, Google, DDG, Wikipedia, Archive, GitHub, HN..."
+                className="win98-sunken flex-1 min-w-[200px] h-[22px] bg-white px-1.5 text-[12px] text-black focus:outline-none"
+              />
+              <button type="submit" className="win98-btn h-[22px] px-3 text-[11px] font-bold">
+                Search
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('about:home')}
+                className="win98-btn h-[22px] px-2 text-[11px]"
+              >
+                Start Page
+              </button>
+            </form>
+
+            <div className="flex flex-wrap gap-1">
+              {CRUMMY_SEARCH_ENGINES.map((label, idx) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => runSearch(searchResults.query, idx, 1)}
+                  className={
+                    idx === activeEngine
+                      ? 'px-2 py-0.5 text-[11px] font-bold bg-[#000080] text-white border border-black cursor-pointer'
+                      : 'win98-btn px-2 py-0.5 text-[11px]'
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {searchResults.results.length === 0 ? (
-            <div className="p-4 border border-[#c0c0c0] bg-[#f7f7f7] text-[13px]">
-              No matching articles were found for "{searchResults.query}". Try a different term or type a full URL in the Address bar.
+            <div className="p-4 border border-[#808080] bg-[#fff8dc] text-[12px]">
+              <strong>No results returned from {engineLabel}</strong> for &ldquo;{searchResults.query}&rdquo;. Try another engine tab above or check your query.
             </div>
           ) : (
-            <div className="space-y-4">
-              {searchResults.results.map((item) => (
-                <div key={item.url} className="border-b border-[#e5e5e5] pb-3">
-                  <a
-                    href={item.url}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      onNavigate(item.url);
-                    }}
-                    onMouseEnter={() => onHoverLink(item.url)}
-                    onMouseLeave={() => onHoverLink(null)}
-                    className="text-[15px] font-bold text-[#0000cc] underline hover:text-[#cc0000] cursor-pointer"
-                  >
-                    {item.title}
-                  </a>
-                  <div className="text-[11px] font-mono-tabular text-[#006600] truncate mt-0.5">
-                    {item.url}
-                  </div>
-                  <p className="text-[13px] text-[#222222] mt-1 leading-relaxed">
-                    {item.snippet}...
-                  </p>
-                  <div className="text-[11px] text-[#666666] mt-1 tabular-nums">
-                    {item.wordcount.toLocaleString()} words · Updated {new Date(item.timestamp).toLocaleDateString()}
-                  </div>
-                </div>
-              ))}
+            <div className="win98-sunken bg-white overflow-x-auto">
+              <table className="w-full border-collapse text-[12px]">
+                <thead>
+                  <tr className="bg-[#c0c0c0] text-left text-[11px]">
+                    <th className="border border-[#808080] px-1.5 py-1 w-[34px]">#</th>
+                    <th className="border border-[#808080] px-1.5 py-1 w-[105px]">Engine</th>
+                    <th className="border border-[#808080] px-1.5 py-1 w-[30%]">Title</th>
+                    <th className="border border-[#808080] px-1.5 py-1 w-[26%]">URL</th>
+                    <th className="border border-[#808080] px-1.5 py-1">Snippet</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {searchResults.results.map((item, idx) => (
+                    <tr
+                      key={`${item.url}-${idx}`}
+                      className="odd:bg-white even:bg-[#f7f7f2] hover:bg-[#e8eefc]"
+                    >
+                      <td className="border border-[#d4d0c8] px-1.5 py-1 align-top tabular-nums">
+                        {item.rank ?? (activePage - 1) * 10 + idx + 1}
+                      </td>
+                      <td className="border border-[#d4d0c8] px-1.5 py-1 align-top font-bold text-[#000080] text-[11px] whitespace-nowrap">
+                        {item.source || engineLabel}
+                      </td>
+                      <td className="border border-[#d4d0c8] px-1.5 py-1 align-top">
+                        <a
+                          href={item.url}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            onNavigate(item.url);
+                          }}
+                          onMouseEnter={() => onHoverLink(item.url)}
+                          onMouseLeave={() => onHoverLink(null)}
+                          className="font-bold text-[#0000cc] underline hover:text-[#cc0000] cursor-pointer"
+                        >
+                          {item.title}
+                        </a>
+                      </td>
+                      <td className="border border-[#d4d0c8] px-1.5 py-1 align-top break-all text-[11px]">
+                        <a
+                          href={item.url}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            onNavigate(item.url);
+                          }}
+                          onMouseEnter={() => onHoverLink(item.url)}
+                          onMouseLeave={() => onHoverLink(null)}
+                          className="text-[#006600] font-mono-tabular hover:underline cursor-pointer"
+                        >
+                          {item.url}
+                        </a>
+                      </td>
+                      <td className="border border-[#d4d0c8] px-1.5 py-1 align-top text-[#222222] leading-snug">
+                        {item.snippet}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
+
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-[#444444]">
+            {activePage > 1 && (
+              <button
+                type="button"
+                onClick={() => runSearch(searchResults.query, activeEngine, activePage - 1)}
+                className="win98-btn px-2.5 py-1 font-bold text-black"
+              >
+                &lt; Prev 10
+              </button>
+            )}
+            {searchResults.results.length > 0 && (
+              <button
+                type="button"
+                onClick={() => runSearch(searchResults.query, activeEngine, activePage + 1)}
+                className="win98-btn px-2.5 py-1 font-bold text-black"
+              >
+                Next 10 &gt;
+              </button>
+            )}
+            <span>
+              Engine: <strong>{engineLabel}</strong> · Showing {searchResults.results.length} results (Page {activePage})
+            </span>
+          </div>
         </div>
       </div>
     );

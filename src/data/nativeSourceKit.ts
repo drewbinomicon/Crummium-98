@@ -2,10 +2,12 @@ import type { BookmarkItem, TargetOsProfile } from '../types/browser';
 
 import crummiumWin711Cpp from '../../win7_11/crummium98_win7_11.cpp?raw';
 import win98ChromeH from '../../win7_11/win98_chrome.h?raw';
+import crummySearchH from '../../win7_11/crummy_search.h?raw';
 import crummiumBrowserRc from '../../win7_11/crummium98.rc?raw';
 import crummiumSetupCpp from '../../win7_11/crummium98_setup.cpp?raw';
 import crummiumSetupRc from '../../win7_11/crummium98_setup.rc?raw';
 import startWin98ServerBat from '../../win7_11/start_win98_server.bat?raw';
+import buildWin711Ps1 from '../../win7_11/build_win7_11.ps1?raw';
 import buildWin711Bat from '../../win7_11/build_win7_11.bat?raw';
 import win711Cmake from '../../win7_11/CMakeLists.txt?raw';
 import readmeWin711Md from '../../win7_11/README_WIN7_11.md?raw';
@@ -178,11 +180,11 @@ export const LIGHTWEIGHT_WEB_DIRECTORY: Array<{
     summary: 'American Family Radio news, live talk radio listings, and headlines.',
   },
   {
-    title: 'Example Domain',
-    url: 'https://example.com',
-    category: 'Test Page',
-    avgKb: '1.2 KB',
-    summary: 'Minimal HTML verification page for measuring base shell overhead.',
+    title: 'Beard Cage',
+    url: 'https://www.youtube.com/watch?v=wYi24D9lHqc',
+    category: 'YouTube Video',
+    avgKb: 'Embed Stream',
+    summary: 'Watch Beard Cage directly on YouTube inside Crummium 98.',
   },
 ];
 
@@ -195,6 +197,7 @@ export const DEFAULT_BOOKMARKS: BookmarkItem[] = [
   { id: 'bm-6', title: 'Win7–11 Matrix', url: 'about:compat', folder: 'Links' },
   { id: 'bm-7', title: 'BibleGateway.com', url: 'https://www.biblegateway.com', folder: 'Links' },
   { id: 'bm-8', title: 'afr.net', url: 'https://afr.net', folder: 'Links' },
+  { id: 'bm-9', title: 'Beard Cage', url: 'https://www.youtube.com/watch?v=wYi24D9lHqc', folder: 'Links' },
 ];
 
 export const WIN7_11_SOURCE_FILES: NativeSourceFile[] = [
@@ -213,6 +216,14 @@ export const WIN7_11_SOURCE_FILES: NativeSourceFile[] = [
     description:
       'Forces authentic Windows 98 window decorations (Win7–11) and walks the full WebView2 process tree via Toolhelp32 + PSAPI to measure & trim live OS RAM.',
     content: win98ChromeH,
+  },
+  {
+    filename: 'crummy_search.h',
+    path: 'win7_11/crummy_search.h',
+    language: 'cpp',
+    description:
+      'Direct WinINet HTTPS multi-engine CrummySearch module (Bing RSS, Google News RSS, DuckDuckGo, Wikipedia, Internet Archive, GitHub, Hacker News) with ~5.2 KB result grid.',
+    content: crummySearchH,
   },
   {
     filename: 'crummium98.rc',
@@ -247,11 +258,19 @@ export const WIN7_11_SOURCE_FILES: NativeSourceFile[] = [
     content: startWin98ServerBat,
   },
   {
+    filename: 'build_win7_11.ps1',
+    path: 'win7_11/build_win7_11.ps1',
+    language: 'powershell',
+    description:
+      'PowerShell Visual Studio Community build script: auto-locates VS Community (vcvars64.bat), downloads WebView2 SDK if missing, and compiles crummium98.exe + Crummium98Setup.exe.',
+    content: buildWin711Ps1,
+  },
+  {
     filename: 'build_win7_11.bat',
     path: 'win7_11/build_win7_11.bat',
     language: 'batch',
     description:
-      'One-click Visual Studio Developer Prompt build script compiling crummium98.rc, crummium98.exe, crummium98_setup.rc, and standalone Crummium98Setup.exe.',
+      'Double-click Visual Studio Community launcher that invokes build_win7_11.ps1 (with direct cl.exe/rc.exe fallback) to compile crummium98.exe and Crummium98Setup.exe.',
     content: buildWin711Bat,
   },
   {
